@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""End-to-end automated verification suite for agy-computer-use v2.0.
+"""End-to-end verification suite for agy-computer-use v4.
 
-Tests:
-1. Silent Window Engine: spawns a real X11 window, binds to it in `silent_window` mode,
-   runs a high-speed `execute_batch` (click + type + enter), verifies the background
-   window received the events while the physical OS mouse cursor NEVER moved, and
-   verifies occluded single-window capture + `set_watch_window(True/False)`.
-2. Full-desktop foreground mode + DPI coordinate calibration + corner failsafe guard.
-3. MCP v2.0 stdio JSON-RPC 2.0 protocol (15 tools including `computer_open_silent`,
-   `computer_batch`, `computer_list_windows`, `computer_watch_window`).
-4. Safe `mcp_config.json` merge preserving pre-existing MCP servers.
-5. Standalone Console v2.0 HTTP API (`/api/windows`, `/api/mode`, `/api/state?shot=0`)
-   + CSRF header protection.
+Run with: python tests/verify_all.py   (on Linux, run under Xvfb: xvfb-run -a ...)
+
+Covers:
+1. Silent window engine on a real X11 window: background clicks and typing while the
+   physical mouse never moves, occluded window capture, watch on/off.
+2. Full-desktop foreground mode, DPI coordinate calibration and the corner failsafe.
+3. MCP stdio server on the official Python SDK: handshake and handshake-free (2026-07-28)
+   calls, the 16 listed tools, the hidden `computer_open` alias.
+4. Tool behaviour: clear errors with a next step, control list formatting, batch stops
+   at the first failing step.
+5. Page-structure targeting: element_index is re-located on the page right before acting.
+6. CDP silent browser engine against a mock DevTools endpoint.
+7. Safe mcp_config.json merge, plugin bundle (plugin.json, launcher), HUD bridge, updater.
 """
 
 from __future__ import annotations
@@ -32,24 +34,10 @@ from typing import Any, Dict, List, Optional
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core.desktop_engine import ENGINE, EmergencyStopError  # noqa: E402
+from core import __version__  # noqa: E402
+from core.desktop_engine import ENGINE, EmergencyStopError, ToolUsageError  # noqa: E402
 from core.hud_bridge import HUD, NativeHUDBridge  # noqa: E402
-from core.autonomous_agent import normalize_api_base  # noqa: E402
 from setup_agy import install_agy_mcp_config, check_agy_mcp_installed  # noqa: E402
-
-
-def test_url_normalizer() -> None:
-    assert normalize_api_base("https://api.example.com") == "https://api.example.com/v1"
-    assert normalize_api_base("https://api.example.com/v1/") == "https://api.example.com/v1"
-    assert (
-        normalize_api_base("https://api.example.com/v1/chat/completions")
-        == "https://api.example.com/v1"
-    )
-    assert (
-        normalize_api_base("https://generativelanguage.googleapis.com/v1beta/openai")
-        == "https://generativelanguage.googleapis.com/v1beta/openai"
-    )
-    print("[PASS] Base URL normalization")
 
 
 def test_silent_window_zero_mouse_steal() -> None:
@@ -159,7 +147,7 @@ def test_silent_window_zero_mouse_steal() -> None:
 
         ENGINE.unbind_window()
         print(
-            f"[PASS] Silent Window v2.0: 0px physical mouse movement, "
+            f"[PASS] Silent window: 0px physical mouse movement, "
             f"batch click+type in {elapsed_ms:.0f}ms, window shot=420x300"
         )
     finally:
@@ -196,90 +184,236 @@ def test_foreground_engine_and_overlay(artifact_out: Optional[Path] = None) -> N
 
 
 def test_mcp_stdio_server() -> None:
+    """Talk to mcp_server.py over stdio: classic handshake, then handshake-free 2026-07-28."""
     import os
 
     sub_env = dict(os.environ)
     sub_env["AGY_DISABLE_UPDATE_CHECK"] = "1"
-    proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "mcp_server.py")],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=sub_env,
-    )
-    assert proc.stdin is not None and proc.stdout is not None
 
-    def rpc(msg: Dict[str, Any]) -> Dict[str, Any]:
+    def start() -> subprocess.Popen:
+        return subprocess.Popen(
+            [sys.executable, str(ROOT / "mcp_server.py")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=sub_env,
+        )
+
+    def rpc(proc: subprocess.Popen, msg: Dict[str, Any]) -> Dict[str, Any]:
         assert proc.stdin is not None and proc.stdout is not None
         proc.stdin.write(json.dumps(msg) + "\n")
         proc.stdin.flush()
         line = proc.stdout.readline()
-        assert line, f"MCP server closed stdout unexpectedly. stderr={proc.stderr.read() if proc.stderr else ''}"
+        assert line, f"MCP server closed stdout. stderr={proc.stderr.read() if proc.stderr else ''}"
         return json.loads(line)
 
+    proc = start()
     try:
         r_init = rpc(
+            proc,
             {
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": {"protocolVersion": "2025-06-18", "capabilities": {}},
-            }
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "verify_all", "version": "1"},
+                },
+            },
         )
-        assert r_init["result"]["serverInfo"]["name"] == "agy-computer-use"
-        assert r_init["result"]["serverInfo"]["version"] == "3.3.0"
+        info = r_init["result"]["serverInfo"]
+        assert info["name"] == "agy-computer-use" and info["version"] == __version__
+        assert "computer_open_silent" in r_init["result"]["instructions"]
 
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         proc.stdin.flush()
 
-        r_tools = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        tool_names = {t["name"] for t in r_tools["result"]["tools"]}
-        required_v33 = {
-            "computer_open_silent",
-            "computer_wait_for_user_auth",
-            "computer_check_update",
-            "computer_list_windows",
-            "computer_bind_window",
-            "computer_watch_window",
-            "computer_batch",
-            "computer_screenshot",
-            "computer_click",
-            "computer_type",
-        }
-        assert required_v33.issubset(tool_names), f"Missing v3.3 tools: {required_v33 - tool_names}"
+        r_tools = rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools = r_tools["result"]["tools"]
+        names = {t["name"] for t in tools}
+        assert len(tools) == 16, sorted(names)
+        assert "computer_open" not in names  # still callable as an alias, no longer listed
+        assert all(t.get("annotations") and t.get("title") for t in tools)
 
         r_wins = rpc(
-            {
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {"name": "computer_list_windows", "arguments": {}},
-            }
+            proc,
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "computer_list_windows", "arguments": {}}},
         )
         assert r_wins["result"]["isError"] is False
 
-        r_call = rpc(
-            {
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "computer_screenshot",
-                    "arguments": {"monitor": 1},
-                    "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
-                },
-            }
+        r_shot = rpc(
+            proc,
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+             "params": {"name": "computer_screenshot", "arguments": {"monitor": 1}}},
         )
-        res = r_call["result"]
-        assert res["isError"] is False
-        assert res["resultType"] == "complete"
-        types = [c["type"] for c in res["content"]]
-        assert "image" in types and "text" in types
-        print(f"[PASS] MCP v3.2 stdio server ({len(tool_names)} tools + silent window tools verified)")
+        kinds = [c["type"] for c in r_shot["result"]["content"]]
+        assert r_shot["result"]["isError"] is False and kinds == ["text", "image"], kinds
+        assert r_shot["result"]["content"][1]["mimeType"] == "image/jpeg"
+
+        r_bad = rpc(
+            proc,
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+             "params": {"name": "computer_click", "arguments": {}}},
+        )
+        assert r_bad["result"]["isError"] is True
+        assert "element_index" in r_bad["result"]["content"][0]["text"]
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+    # Handshake-free request, as sent by 2026-07-28 clients.
+    proc = start()
+    try:
+        meta = {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "verify_all", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+        r_list = rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}})
+        assert "result" in r_list, r_list
+        assert len(r_list["result"]["tools"]) == 16
+        r_info = rpc(
+            proc,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "computer_screen_info", "arguments": {}, "_meta": meta}},
+        )
+        assert r_info["result"]["isError"] is False
+        assert json.loads(r_info["result"]["content"][0]["text"])["version"] == __version__
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+    print("[PASS] MCP stdio server (official SDK): handshake + handshake-free, 16 tools")
+
+
+def test_tool_definitions() -> None:
+    import mcp_server
+
+    names = [t["name"] for t in mcp_server.TOOLS_SCHEMA]
+    assert len(names) == len(set(names)) == 16
+    for t in mcp_server.TOOLS_SCHEMA:
+        assert t["name"].startswith("computer_")
+        assert 20 <= len(t["description"]) <= 600, t["name"]
+        assert t["inputSchema"]["type"] == "object"
+        for req in t["inputSchema"].get("required", []):
+            assert req in t["inputSchema"]["properties"], (t["name"], req)
+    assert mcp_server.TOOL_ALIASES["computer_open"] == "computer_open_silent"
+    for word in ("gpt", "openai", "autonomous"):
+        assert word not in mcp_server.SERVER_INSTRUCTIONS.lower()
+    assert not (ROOT / "core" / "autonomous_agent.py").exists()
+    print("[PASS] Tool definitions: 16 tools, schemas consistent, no standalone model mode")
+
+
+def test_tool_errors_and_controls() -> None:
+    import mcp_server
+
+    def err_text(name: str, args: Dict[str, Any]) -> str:
+        res = mcp_server.execute_tool(name, args)
+        assert res["isError"] is True, (name, res)
+        return res["content"][0]["text"]
+
+    assert "Available tools" in err_text("computer_fly", {})
+    assert "element_index" in err_text("computer_click", {})
+    assert "both x and y" in err_text("computer_click", {"x": 10})
+    assert "computer_list_windows" in err_text("computer_click", {"x": 1, "y": 1, "window_id": "no-such-window"})
+    assert "non-empty list" in err_text("computer_batch", {"actions": []})
+    assert "Missing required argument" in err_text("computer_type", {})
+
+    ENGINE.unbind_window()
+    msg = err_text("computer_click", {"element_index": 1})
+    assert "bound window" in msg, msg
+
+    # Batch stops at the first bad step and names it.
+    res = ENGINE.execute_batch([{"action": "wait", "seconds": 0.05}, {"action": "fly"}, {"action": "wait"}])
+    assert res["ok"] is False and res["executed_count"] == 1
+    assert res["failed"]["step"] == 2 and "Unsupported" in res["failed"]["error"]
+
+    text = mcp_server.format_controls(
+        [
+            {"index": 1, "role": "input:text", "name": "Search", "x": 480, "y": 120, "value": "ai", "focused": True},
+            {"index": 2, "role": "button", "name": 'Say "hi"', "x": 600, "y": 120, "disabled": True},
+            {"index": 3, "role": "input:checkbox", "name": "", "x": 10, "y": 900, "checked": False},
+        ]
+    )
+    lines = text.splitlines()
+    assert lines[0] == '[1] input:text "Search" @(480,120) value="ai" focused'
+    assert lines[1] == "[2] button \"Say 'hi'\" @(600,120) disabled"
+    assert lines[2] == "[3] input:checkbox @(10,900) unchecked"
+    print("[PASS] Tool errors explain the next step; control list formatting; batch stops at failing step")
+
+
+def test_page_structure_targeting() -> None:
+    """element_index on a browser window is re-located on the page right before acting."""
+    from core.cdp_browser import CDPSilentSession
+
+    # The snapshot/locate scripts must at least be valid JavaScript.
+    js_check = subprocess.run(
+        ["node", "-e", "for (const s of process.argv.slice(1)) new Function('return ' + s.trim());",
+         CDPSilentSession._SNAPSHOT_JS % 40, CDPSilentSession._LOCATE_JS % 3],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert js_check.returncode == 0, js_check.stderr
+
+    class FakePage:
+        viewport_size = (1000, 800)
+
+        def __init__(self) -> None:
+            self.positions = {1: (100.0, 100.0), 2: (500.0, 300.0)}
+            self.clicks: List[Any] = []
+            self.inserted: List[str] = []
+
+        def get_interactive_elements(self, max_items: int = 40) -> List[Dict[str, Any]]:
+            return [
+                {"index": i, "role": "button", "name": f"b{i}", "x": int(x), "y": int(y), "width": 80, "height": 30}
+                for i, (x, y) in self.positions.items()
+            ]
+
+        def locate_element(self, ref: int) -> Optional[Any]:
+            return self.positions.get(int(ref))
+
+        def click(self, x: float, y: float, button: str = "left", clicks: int = 1) -> Dict[str, Any]:
+            self.clicks.append((round(x), round(y)))
+            return {"ok": True, "mode": "silent_cdp"}
+
+        def type_text(self, text: str, norm_x: Any = None, norm_y: Any = None, clear_first: bool = False,
+                      press_enter: bool = False) -> Dict[str, Any]:
+            if norm_x is not None:
+                self.clicks.append((round(norm_x), round(norm_y)))
+            self.inserted.append(text)
+            return {"ok": True}
+
+        def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            return {}
+
+        def get_window_screen_metrics(self) -> None:
+            return None
+
+        def detect_auth_gate(self) -> Dict[str, Any]:
+            return {"needed": False}
+
+    wm = ENGINE.window_manager
+    page = FakePage()
+    wid = "cdp-verify"
+    wm._cdp_sessions[wid] = page
+    try:
+        assert ENGINE.get_window_elements(window_id=wid)[1]["name"] == "b2"
+        page.positions[2] = (520.0, 640.0)  # page scrolled after the screenshot
+        ENGINE.click(element_index=2, window_id=wid)
+        assert page.clicks[-1] == (520, 640), page.clicks
+        ENGINE.type_text("你好", element_index=1, window_id=wid)
+        assert page.clicks[-1] == (100, 100) and page.inserted[-1] == "你好"
+        del page.positions[2]  # element removed from the page
+        try:
+            ENGINE.click(element_index=2, window_id=wid)
+            raise AssertionError("click on a removed element should fail")
+        except ToolUsageError as exc:
+            assert "new computer_screenshot" in str(exc)
+        assert len(page.clicks) == 2
+    finally:
+        wm._cdp_sessions.pop(wid, None)
+    print("[PASS] Page-structure targeting: live re-location, clear error when the element is gone")
 
 
 def test_mcp_and_skill_installer() -> None:
@@ -296,13 +430,13 @@ def test_mcp_and_skill_installer() -> None:
         entry = merged["mcpServers"]["computer-use"]
         assert entry["env"]["PYTHONIOENCODING"] == "utf-8"
         assert "computer_open_silent" in entry["tools"]
-        assert "computer_get_window_elements" in entry["tools"]
+        assert "computer_wait" in entry["tools"]
         assert check_agy_mcp_installed(custom_path=cfg_file)["installed"] is True
 
         skill_md = skill_root / "computer-use" / "SKILL.md"
         assert skill_md.is_file() and len(res["installed_skills"]) == 1
         assert "name: computer-use" in skill_md.read_text(encoding="utf-8")
-        print("[PASS] Native AGY MCP v3.2 + Global SKILL.md installer verified")
+        print("[PASS] mcp_config.json merge + global SKILL.md installer")
 
 
 def test_cdp_silent_websocket_engine() -> None:
@@ -515,7 +649,7 @@ def test_native_hud_bridge_and_stop() -> None:
         bridge.clear_stop()
 
     udp_srv.close()
-    print("[PASS] v3.2 MacBook Dynamic Island UDP telemetry + PLUGIN_DATA lookup verified")
+    print("[PASS] Dynamic Island HUD bridge (UDP telemetry, PLUGIN_DATA lookup, stop)")
 
 
 def test_official_marketplace_plugin_bundle() -> None:
@@ -607,22 +741,27 @@ def test_official_marketplace_plugin_bundle() -> None:
                         "jsonrpc": "2.0",
                         "id": 1,
                         "method": "initialize",
-                        "params": {"protocolVersion": "2025-06-18", "capabilities": {}},
+                        "params": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {},
+                            "clientInfo": {"name": "verify_all", "version": "1"},
+                        },
                     }
                 )
                 + "\n"
             )
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
             proc.stdin.flush()
             r1 = json.loads(proc.stdout.readline())
             r2 = json.loads(proc.stdout.readline())
-            assert r1["result"]["serverInfo"]["version"] == "3.3.0"
-            assert len(r2["result"]["tools"]) == 17
+            assert r1["result"]["serverInfo"]["version"] == __version__ == manifest["version"]
+            assert len(r2["result"]["tools"]) == 16
         finally:
             proc.terminate()
             proc.wait(timeout=5)
 
-    print("[PASS] Official Antigravity Marketplace Plugin bundle (plugin.json + logo.svg + mcp_launcher.mjs) verified")
+    print("[PASS] Antigravity plugin bundle (plugin.json, logo, mcp_config.json, launcher)")
 
 
 def test_auto_update_checker_and_hud() -> None:
@@ -784,12 +923,14 @@ def test_auto_update_checker_and_hud() -> None:
         udp_srv.close()
         srv.shutdown()
 
-    print("[PASS] v3.3 Auto-Update Checker ('1.1.1' vs '2.1'), Dynamic Island UDP prompt & 1-click OTA upgrade verified")
+    print("[PASS] Update checker, Dynamic Island prompt and in-place upgrade")
 
 
 if __name__ == "__main__":
     out_img = Path(sys.argv[1]) if len(sys.argv) > 1 else None
-    test_url_normalizer()
+    test_tool_definitions()
+    test_tool_errors_and_controls()
+    test_page_structure_targeting()
     test_mcp_and_skill_installer()
     test_cdp_silent_websocket_engine()
     test_silent_window_zero_mouse_steal()
@@ -798,7 +939,7 @@ if __name__ == "__main__":
     test_native_hud_bridge_and_stop()
     test_official_marketplace_plugin_bundle()
     test_auto_update_checker_and_hud()
-    print("\nALL V3.3 DYNAMIC ISLAND + AUTO-UPDATE MARKETPLACE PLUGIN TESTS PASSED SUCCESSFULLY!")
+    print(f"\nAll agy-computer-use v{__version__} checks passed.")
 
 
 
