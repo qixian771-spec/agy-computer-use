@@ -1,29 +1,73 @@
-# 🏝️ AGY Computer Use v3.1（MacBook 灵动岛原生动画版 · macOS & Windows）
+# 🏝️ Dynamic Island Computer Use (`qixian-computer-use` v3.3)
 
-专为 **Google Antigravity (AGY)** 打造的 **MacBook 刘海灵动岛 + 后台静默 Computer Use 引擎**——彻底替代底部毛玻璃胶囊与网页控制台，平时 **100% 缩回 MacBook 刘海隐形**，干活时液态弹性伸展，遇到扫码登录或权限验证自动流光接管！
+**Silent background browser & desktop automation with a live 60fps MacBook Dynamic Island HUD, dedicated AI cursor, one-click login/QR handoff, and automatic OTA update notifications.**
 
----
-
-## ✨ v3.1 核心体感
-
-1. **🏝️ 硬件级融合 MacBook 灵动岛 (`native/macos/agy_hud.swift`)**
-   - 自动识别 MacBook 刘海几何尺寸（`safeAreaInsets` + `auxiliaryTopLeftArea/RightArea` 凹弧顶耳无缝贴合黑色边框；外接显示器自动切换顶部悬浮灵动岛）。
-   - **60fps 二阶弹簧物理形变 (`SpringValue`) + 五段渐变声波律动**：实时丝滑播报 AI 正在干嘛（打开网页、点击按钮、输入内容、滚动浏览），干完活闪过翠绿 `✓` 后像水滴一样缩回刘海彻底消失！
-2. **🔐 登录 / 扫码 / 验证码 / 系统权限全接管 (`computer_wait_for_user_auth`)**
-   - 后台自动检测登录页、扫码弹窗、安全滑块验证与 macOS 屏幕录制权限。
-   - 一旦需要你配合，**灵动岛泛起琥珀金流光并弹性下拉接管卡片**，自动把真实登录窗口弹到前台；你扫完码登录成功（或点一下灵动岛 **「✓ 我已完成，继续后台执行」**），窗口瞬间缩回后台隐身，AI 无缝继续任务！
-3. **👁️ 悬停交互抽屉 + 60fps 丝滑 AI 专属光标**
-   - 鼠标移到灵动岛即可弹性展开快捷按钮（**查看真实窗口 / 切回后台隐身 / 我来接管 / 停止**）；
-   - 查看真实窗口时呈现 60fps 蓝色 AI 专属光标与点击涟漪，**全程零抢夺你的物理鼠标**！
+Built by **[QIXIAN (`@qixian772`)](https://github.com/qixian772)** for **Google Antigravity** (macOS, Windows & Linux).
 
 ---
 
-## 🚀 一句话升级 / 安装到 v3.1
+## ⚡ One-Click Install as an Antigravity Plugin
 
-### 方式 A：在本地 Mac AGY 会话里一句话自动升级（推荐）
-```text
-帮我拉取更新 https://github.com/qixian772/agy-computer-use 到 ~/.gemini/agy-computer-use 并执行 bash install_mac.command 升级到 v3.1 MacBook 灵动岛动画版（替代旧版底部毛玻璃胶囊）。
+Install directly into the Antigravity App & Antigravity CLI from GitHub:
+
+```bash
+agy plugin install https://github.com/qixian772/agy-computer-use
 ```
 
-### 方式 B：Mac 零命令行图形安装包 (`.pkg`)
-前往 [Releases v3.1.0](https://github.com/qixian772/agy-computer-use/releases/tag/v3.1.0) 下载 **`AGY-Computer-Use-Mac-Installer.pkg`** 双击安装即可。
+Or inside an interactive Antigravity CLI session:
+
+```text
+/plugin
+```
+
+*(Prefer a zero-terminal macOS GUI installer? Download **`AGY-Computer-Use-Mac-AppleSilicon.pkg`** for M1/M2/M3/M4 Macs or **`AGY-Computer-Use-Mac-Intel.pkg`** for Intel Macs from [GitHub Releases](https://github.com/qixian772/agy-computer-use/releases/latest).)*
+
+---
+
+## ✨ Key Capabilities
+
+1. **🏝️ Hardware-Fused MacBook Dynamic Island (`native/macos/agy_hud.swift`)**
+   - Automatically detects MacBook notch geometry (`safeAreaInsets` + concave top ears; floats gracefully at top-center on external displays & Intel Macs).
+   - **0% CPU & 100% invisible** inside the notch when idle; expands with **60fps 2nd-order spring physics** and a **5-bar gradient waveform** whenever the agent opens pages, clicks UI elements, types text, or scrolls.
+   - Hover the Dynamic Island anytime to reveal quick controls (**Watch Window / Hide to Background / Take Over / Stop**).
+2. **🔇 Zero Physical Mouse Stealing (`silent_window` + CDP)**
+   - Launches isolated Chrome/Edge background sessions via WebSocket CDP (`--disable-backgrounding-occluded-windows`) or binds to background OS windows—your physical cursor and active workspace stay untouched.
+   - Toggle `computer_watch_window(watch=True)` anytime to watch a **dedicated 60fps AI cursor with click ripples** on the real window.
+3. **🔐 Instant Login / QR / OAuth / System Permission Handoff (`computer_wait_for_user_auth`)**
+   - Automatically detects login gates, QR scan modals, 2FA prompts, CAPTCHAs, and macOS Accessibility / Screen Recording permission prompts.
+   - Glows amber-gold on the Dynamic Island, brings the real window forward for you to complete login/verification, and **automatically tucks the window back into silent background** the moment you finish!
+4. **🚀 Smart Version Update Prompt & 1-Click Silent OTA Upgrade (`core/updater.py`)**
+   - Checks GitHub Releases & `plugin.json` asynchronously in the background (`0ms` startup delay; supports flexible SemVer like `1.1.1` vs `2.1`).
+   - Automatically expands a violet-cyan Dynamic Island update card with **「⚡ 一键无感升级」** (1-click architecture-matched in-place upgrade), **「查看更新」**, and **「稍后提醒」** (12h snooze).
+
+---
+
+## 🧰 Included Plugin Components
+
+- **Skill (`/computer-use`)**: Progressive-disclosure automation protocol (`skills/computer-use/SKILL.md`).
+- **MCP Server (`desktop` — 17 Tools)**:
+  - **Silent Window & Browser**: `computer_open_silent`, `computer_list_windows`, `computer_bind_window`, `computer_watch_window`, `computer_get_window_elements`, `computer_set_mode`
+  - **Human Auth Handoff & Auto-Update**: `computer_wait_for_user_auth`, `computer_check_update`
+  - **High-Speed Actions**: `computer_batch`, `computer_screenshot`, `computer_click`, `computer_move`, `computer_drag`, `computer_scroll`, `computer_type`, `computer_key`, `computer_wait`, `computer_open`, `computer_screen_info`
+
+---
+
+## 📋 Prerequisites
+
+- **Node.js 18+** (bundled with Antigravity) & **Python 3.9+** (isolated runtime auto-bootstraps inside `${PLUGIN_DATA}/venv` on first launch).
+- **Google Chrome** or **Microsoft Edge** (for silent background CDP web sessions).
+- **macOS Permissions** *(prompted automatically via Dynamic Island when needed)*: Accessibility & Screen Recording for full-desktop / native window capture.
+
+---
+
+## 🇨🇳 中文快速说明
+
+- **一键安装**：M1/M2/M3/M4 芯片推荐下载 [Releases](https://github.com/qixian772/agy-computer-use/releases/latest) 中的 **`AGY-Computer-Use-Mac-AppleSilicon.pkg`** 双击安装（纯原生 `arm64`）；Intel Mac 下载 **`AGY-Computer-Use-Mac-Intel.pkg`**；或终端运行 `agy plugin install https://github.com/qixian772/agy-computer-use`。
+- **自动更新提醒**：以后只要 GitHub 仓库发布新版本（例如本地 `1.1.1`，仓库更新到 `2.1`），MacBook 顶部灵动岛会自动泛起紫青流光提示并附带 **「⚡ 一键无感升级」** 按钮，点一下即可后台无感更新，无需重装！
+- **日常使用**：直接用自然语言对 Antigravity 说 *「帮我后台静默打开 B 站看看热门视频」*（或输入 `/computer-use`），顶部 **MacBook 灵动岛** 会自动伸展播报进度；遇到需要扫码登录时灵动岛会泛起琥珀金流光弹出窗口，扫完码自动缩回后台继续干活！
+
+---
+
+## 📄 License
+
+[MIT](./LICENSE) © 2026 [QIXIAN (`qixian772`)](https://github.com/qixian772)

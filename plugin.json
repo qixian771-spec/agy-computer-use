@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "qixian-computer-use",
+  "displayName": "Dynamic Island Computer Use",
+  "description": "Silent background browser & desktop automation with a live 60fps MacBook Dynamic Island HUD, dedicated AI cursor, QR/login handoff, and automatic OTA update prompts.",
+  "version": "3.3.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Silently open https://news.ycombinator.com in the background and summarize the top 5 stories",
+    "Open Bilibili in silent background mode, pause for Dynamic Island QR login if needed, and check trending videos",
+    "List my open desktop windows and inspect a specific app window without moving my mouse"
+  ],
+  "author": {
+    "name": "QIXIAN",
+    "url": "https://github.com/qixian772"
+  },
+  "homepage": "https://github.com/qixian772/agy-computer-use",
+  "repository": "https://github.com/qixian772/agy-computer-use",
+  "license": "MIT",
+  "keywords": [
+    "computer-use",
+    "browser-automation",
+    "macos",
+    "dynamic-island",
+    "desktop",
+    "cdp",
+    "qixian"
+  ]
+}

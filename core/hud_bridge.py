@@ -38,11 +38,20 @@ class NativeHUDBridge:
         if not self.enabled:
             return None
         root = Path(__file__).resolve().parent.parent
-        candidates = [
-            root / "bin" / "agy-hud",
-            root / "bin" / "darwin" / "agy-hud",
-            Path.home() / ".gemini" / "agy-computer-use" / "bin" / "agy-hud",
-        ]
+        candidates: List[Path] = []
+        env_hud = os.environ.get("AGY_HUD_BIN", "").strip()
+        if env_hud:
+            candidates.append(Path(env_hud))
+        plugin_data = os.environ.get("PLUGIN_DATA", "").strip()
+        if plugin_data:
+            candidates.append(Path(plugin_data) / "bin" / "agy-hud")
+        candidates.extend(
+            [
+                root / "bin" / "agy-hud",
+                root / "bin" / "darwin" / "agy-hud",
+                Path.home() / ".gemini" / "agy-computer-use" / "bin" / "agy-hud",
+            ]
+        )
         for c in candidates:
             if c.is_file() and os.access(c, os.X_OK):
                 return c
@@ -332,5 +341,30 @@ class NativeHUDBridge:
             }
         )
 
+    def notify_update(
+        self,
+        *,
+        current_ver: str,
+        latest_ver: str,
+        release_url: str = "https://github.com/qixian772/agy-computer-use/releases/latest",
+        summary: str = "",
+        root_dir: str = "",
+        py_exe: str = "",
+    ) -> None:
+        self._send(
+            {
+                "cmd": "update",
+                "current_ver": current_ver,
+                "latest_ver": latest_ver,
+                "release_url": release_url,
+                "title": f"🚀 发现新版本 v{latest_ver}（当前 v{current_ver}）",
+                "text": summary or "GitHub 仓库已发布新版本 · 点击下方按钮一键无感升级",
+                "root_dir": root_dir,
+                "py_exe": py_exe,
+                "phase": "update",
+            }
+        )
+
 
 HUD = NativeHUDBridge()
+

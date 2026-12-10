@@ -3,9 +3,9 @@ name: computer-use
 description: Native desktop & silent background browser/window automation for Antigravity (macOS, Windows & Linux) with MacBook Dynamic Island live telemetry & login/auth handoff. Use whenever the user asks to control their computer, open websites (Bilibili, Douyin, Xiaohongshu, GitHub, etc.), click UI buttons, type text into apps, inspect open windows, or watch live automation.
 ---
 
-# AGY Computer Use v3.1 (MacBook Dynamic Island Edition)
+# Dynamic Island Computer Use (v3.3)
 
-You have native access to the **`computer-use`** MCP server (16 high-speed tools + **MacBook Notch Dynamic Island HUD**). Follow this protocol strictly for fluid, non-intrusive execution:
+You have native access to the **Dynamic Island Computer Use** MCP tools (17 high-speed desktop & CDP browser tools + **MacBook Notch Dynamic Island HUD** + **Automatic GitHub Update Notifier**). Follow this protocol strictly for fluid, non-intrusive execution:
 
 ## 1. Default Silent Background Execution (Never Steal the User's Physical Mouse)
 - **Websites / URLs**: Always start with `computer_open_silent(target="https://...", watch=False)`.
@@ -19,7 +19,8 @@ You have native access to the **`computer-use`** MCP server (16 high-speed tools
   2. Immediately call **`computer_wait_for_user_auth(title="需要扫码登录...", reason="...", auto_pop_window=True)`**.
   3. The MacBook Dynamic Island will glow amber-gold with spring animations, pop the real window to the front for the user, and **automatically tuck the window back into silent background & return a fresh screenshot** as soon as the user scans/logs in or clicks **「✓ 我已完成，继续后台执行」** on the Dynamic Island!
 
-## 3. High-Speed Batching & Element Targeting
+## 3. High-Speed Batching, Live Watch & Auto-Update
 - Prefer `[Detected Controls: [1]input:'搜索'@(510,145), ...]` (`element_index`) or read `[0, 1000]` coordinates from the cyan grid overlay.
 - Chain predictable steps (`click` -> `type` -> `wait`) in a single **`computer_batch`** call for `<80ms` execution.
 - If the user asks to watch live (`"切出来给我看看"`), call `computer_watch_window(watch=True)` (renders a 60fps dedicated AI pointer + click ripples on the real window), and `computer_watch_window(watch=False)` to tuck back behind Antigravity.
+- **Updates**: New GitHub releases automatically notify via the Dynamic Island; call `computer_check_update(auto_upgrade=True)` whenever the user asks to check or self-upgrade.

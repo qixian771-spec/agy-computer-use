@@ -31,9 +31,10 @@ if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
 from core.desktop_engine import ENGINE, EmergencyStopError  # noqa: E402
+from core.updater import UPDATER  # noqa: E402
 
 SERVER_NAME = "agy-computer-use"
-SERVER_VERSION = "3.1.0"
+SERVER_VERSION = "3.3.0"
 SUPPORTED_VERSIONS = [
     "2024-11-05",
     "2025-03-26",
@@ -43,8 +44,9 @@ SUPPORTED_VERSIONS = [
 ]
 
 SERVER_INSTRUCTIONS = (
-    "AGY Computer Use v3.1 (MacBook Dynamic Island Edition) gives you fast, silent-by-default window & "
-    "browser control (macOS, Windows & Linux) with a live hardware-fused MacBook Dynamic Island HUD.\n"
+    "Dynamic Island Computer Use v3.3 gives you fast, silent-by-default window & "
+    "browser control (macOS, Windows & Linux) with a live hardware-fused MacBook Dynamic Island HUD "
+    "and automatic GitHub version update notifications.\n"
     "CORE WORKFLOW & RULES:\n"
     "1. DEFAULT SILENT MODE (DO NOT STEAL THE USER'S MOUSE): Prefer `computer_open_silent` "
     "(launches URLs in an isolated CDP-attached Chrome/Edge silent window, or apps in a background OS window) "
@@ -59,7 +61,8 @@ SERVER_INSTRUCTIONS = (
     "`computer_watch_window(watch=False)` to tuck back behind Antigravity.\n"
     "4. BLAZING SPEED WITH BATCH: Combine predictable multi-step actions (click -> type -> enter) into a "
     "single `computer_batch` call.\n"
-    "5. Coordinate System: ALL (x, y) coordinates are normalized integers in [0, 1000] relative to the "
+    "5. AUTO-UPDATE: Use `computer_check_update` when the user asks to check for updates or self-upgrade.\n"
+    "6. Coordinate System: ALL (x, y) coordinates are normalized integers in [0, 1000] relative to the "
     "captured image: (0,0)=top-left, (500,500)=center, (1000,1000)=bottom-right."
 )
 
@@ -365,6 +368,24 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "description": "Inspect connected monitors, open windows count, silent session state, and DPI scaling.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "computer_check_update",
+        "description": (
+            "Check if a newer version of Dynamic Island Computer Use is available on GitHub "
+            "(prompts on the MacBook Dynamic Island if found), or pass `auto_upgrade=true` to "
+            "perform a 1-click silent OTA upgrade right away."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "auto_upgrade": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Set true to automatically download and apply the latest release in-place.",
+                },
+            },
+        },
+    },
 ]
 
 
@@ -451,6 +472,19 @@ def _execute_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     want_shot = bool(args.get("return_screenshot", True))
 
     try:
+        if name == "computer_check_update":
+            if bool(args.get("auto_upgrade", False)):
+                up_res = UPDATER.perform_self_upgrade()
+                return {
+                    "content": [{"type": "text", "text": json.dumps(up_res, ensure_ascii=False, indent=2)}],
+                    "isError": not bool(up_res.get("ok")),
+                }
+            chk = UPDATER.check_for_update(force=True, notify_hud=True)
+            return {
+                "content": [{"type": "text", "text": json.dumps(chk, ensure_ascii=False, indent=2)}],
+                "isError": False,
+            }
+
         if name == "computer_screen_info":
             info = ENGINE.get_system_diagnostics()
             return {
@@ -729,6 +763,7 @@ def handle_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 
     if method == "initialize":
+        UPDATER.start_background_check()
         requested_ver = str(params.get("protocolVersion") or "2025-06-18")
         negotiated = requested_ver if requested_ver in SUPPORTED_VERSIONS else "2025-06-18"
         res = {
@@ -752,15 +787,26 @@ def handle_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         }
 
     if method == "tools/list":
+        UPDATER.start_background_check()
         res = _decorate_modern_result({"tools": TOOLS_SCHEMA}, params)
         return {"jsonrpc": "2.0", "id": req_id, "result": res}
 
     if method == "tools/call":
+        UPDATER.start_background_check()
         tool_name = str(params.get("name") or "")
         tool_args = params.get("arguments") or {}
         if not isinstance(tool_args, dict):
             tool_args = {}
         call_res = _execute_tool(tool_name, tool_args)
+        if tool_name != "computer_check_update":
+            banner = UPDATER.pop_session_banner()
+            if banner and isinstance(call_res.get("content"), list):
+                for blk in call_res["content"]:
+                    if isinstance(blk, dict) and blk.get("type") == "text":
+                        blk["text"] = str(blk.get("text") or "") + banner
+                        break
+                else:
+                    call_res["content"].append({"type": "text", "text": banner.strip()})
         return {
             "jsonrpc": "2.0",
             "id": req_id,
