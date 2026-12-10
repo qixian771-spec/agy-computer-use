@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.bak.*
+.DS_Store
+test_output/
+
+# Never commit local runtimes or browser data
+runtime/
+silent-browser-profile/
+*-profile/
+bin/agy-hud
+*.egg-info/
+.pytest_cache/

@@ -72,7 +72,7 @@ def build_server_entry(python_exe: Optional[str] = None) -> Dict[str, Any]:
             "computer_list_windows": {"eager": True},
             "computer_bind_window": {"eager": True},
             "computer_watch_window": {"eager": True},
-            "computer_get_window_elements": {"eager": True},
+            "computer_wait": {"eager": True},
             "computer_screenshot": {"eager": True},
             "computer_click": {"eager": True},
             "computer_type": {"eager": True},

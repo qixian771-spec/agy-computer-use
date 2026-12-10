@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""AGY Computer Use v2.0 — Silent-Window & High-Speed MCP stdio Server.
+"""Dynamic Island Computer Use — MCP stdio server (v4).
 
-Compatible with:
-- Google Antigravity App / Antigravity IDE / Antigravity CLI (~/.gemini/config/mcp_config.json)
-- Claude Desktop / Claude Code / Cursor / any standard MCP client
-- Both handshake-based MCP (2024-11-05 .. 2025-11-25) and stateless MCP (2026-07-28)
+Built on the official MCP Python SDK (``mcp`` 2.x). The SDK serves both the
+classic handshake protocol versions and the stateless 2026-07-28 protocol on
+the same stdio connection, so this works with Google Antigravity (app, IDE and
+CLI) and any other MCP client.
+
+All tool logic lives in :func:`execute_tool`, which returns plain dicts. That
+keeps it easy to test without a running MCP session.
 """
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import sys
@@ -17,355 +19,441 @@ import time
 import traceback
 from typing import Any, Dict, List, Optional
 
-# CRITICAL FOR MCP STDIO: reserve real stdout exclusively for newline-delimited JSON-RPC.
-if hasattr(sys.stdout, "buffer"):
-    _MCP_STDOUT = io.TextIOWrapper(
-        sys.stdout.buffer, encoding="utf-8", newline="\n", write_through=True
-    )
-else:
-    _MCP_STDOUT = sys.stdout
-sys.stdout = sys.stderr
-
 _ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
-from core.desktop_engine import ENGINE, EmergencyStopError  # noqa: E402
+from core import __version__  # noqa: E402
+from core.desktop_engine import ENGINE, EmergencyStopError, ToolUsageError  # noqa: E402
+from core.updater import UPDATER  # noqa: E402
 
 SERVER_NAME = "agy-computer-use"
-SERVER_VERSION = "3.1.0"
-SUPPORTED_VERSIONS = [
-    "2024-11-05",
-    "2025-03-26",
-    "2025-06-18",
-    "2025-11-25",
-    "2026-07-28",
-]
+SERVER_VERSION = __version__
 
-SERVER_INSTRUCTIONS = (
-    "AGY Computer Use v3.1 (MacBook Dynamic Island Edition) gives you fast, silent-by-default window & "
-    "browser control (macOS, Windows & Linux) with a live hardware-fused MacBook Dynamic Island HUD.\n"
-    "CORE WORKFLOW & RULES:\n"
-    "1. DEFAULT SILENT MODE (DO NOT STEAL THE USER'S MOUSE): Prefer `computer_open_silent` "
-    "(launches URLs in an isolated CDP-attached Chrome/Edge silent window, or apps in a background OS window) "
-    "or `computer_list_windows` + `computer_bind_window`. While working, the MacBook Dynamic Island "
-    "automatically animates what you are doing!\n"
-    "2. LOGIN / QR SCAN / CAPTCHA / AUTHORIZATION HANDOFF: Whenever a page or app requires login, QR scan, "
-    "2FA, OAuth approval, or human security verification (CAPTCHA), NEVER attempt to bypass or solve it "
-    "yourself! Immediately call `computer_wait_for_user_auth(title=..., reason=...)` — the MacBook Dynamic "
-    "Island will glow amber, pop out the real window for the user, and automatically tuck it back into "
-    "silent background & resume your execution as soon as login/verification succeeds!\n"
-    "3. WATCH ANYTIME: Call `computer_watch_window(watch=True)` if the user asks to watch live, or "
-    "`computer_watch_window(watch=False)` to tuck back behind Antigravity.\n"
-    "4. BLAZING SPEED WITH BATCH: Combine predictable multi-step actions (click -> type -> enter) into a "
-    "single `computer_batch` call.\n"
-    "5. Coordinate System: ALL (x, y) coordinates are normalized integers in [0, 1000] relative to the "
-    "captured image: (0,0)=top-left, (500,500)=center, (1000,1000)=bottom-right."
-)
+# How many detected controls to list under each screenshot.
+MAX_LISTED_CONTROLS = 40
+
+SERVER_INSTRUCTIONS = """\
+Desktop and browser control for the user's computer (macOS, Windows, Linux), with a \
+MacBook Dynamic Island status display.
+
+How to work:
+1. Start with computer_open_silent for a URL or an app. It opens in a separate background \
+window, so the user's mouse, keyboard and own browser tabs are left alone. To work in a \
+window that is already open, call computer_list_windows, then computer_bind_window.
+2. Every action returns a fresh screenshot plus a numbered list of the controls on screen, \
+for example `[3] input:text "Search" @(480,120)`. Prefer element_index=3 over raw x/y: \
+in browser windows the element is found again on the page right before the click, so it \
+still lands after scrolling or layout changes. If an index is reported as gone, take a \
+new computer_screenshot and use the new numbers.
+3. Coordinates are integers from 0 to 1000 relative to the screenshot: (0,0) is the \
+top-left corner, (500,500) the centre, (1000,1000) the bottom-right corner.
+4. Login, QR code, SMS code, OAuth consent or CAPTCHA: never type passwords or solve \
+verification yourself. Call computer_wait_for_user_auth; the window is shown to the \
+user, who completes the step, and you get a new screenshot when they are done.
+5. Combine predictable steps (click, type, press Enter, wait) into one computer_batch call.
+6. If the user wants to watch, call computer_watch_window(watch=true); set it back to \
+false to continue in the background.
+7. computer_check_update checks GitHub for a newer version of this plugin. Only pass \
+auto_upgrade=true when the user asked to upgrade.
+"""
 
 _STOP_TRIGGERED_AT: float = 0.0
 _AUTO_COOLDOWN_SECONDS: float = 8.0
 
 
+# ----------------------------------------------------------------------
+# Tool definitions
+# ----------------------------------------------------------------------
+_COORD = {"type": "number", "minimum": 0, "maximum": 1000}
+_WINDOW_ID = {
+    "type": "string",
+    "description": "Window to act on. Defaults to the bound window from computer_open_silent / computer_bind_window.",
+}
+_MONITOR = {
+    "type": "integer",
+    "minimum": 1,
+    "default": 1,
+    "description": "Monitor number, only used when no window is bound.",
+}
+_RETURN_SHOT = {
+    "type": "boolean",
+    "default": True,
+    "description": "Return a screenshot and control list after the action.",
+}
+_ELEMENT_INDEX = {
+    "type": "integer",
+    "minimum": 1,
+    "description": "Number of a control from the list under the last screenshot. Use instead of x/y.",
+}
+
+
+def _tool(
+    name: str,
+    title: str,
+    description: str,
+    properties: Dict[str, Any],
+    required: Optional[List[str]] = None,
+    *,
+    read_only: bool = False,
+    destructive: bool = False,
+    idempotent: bool = False,
+    open_world: bool = True,
+) -> Dict[str, Any]:
+    schema: Dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    return {
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": schema,
+        "annotations": {
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": idempotent,
+            "openWorldHint": open_world,
+        },
+    }
+
+
 TOOLS_SCHEMA: List[Dict[str, Any]] = [
-    {
-        "name": "computer_open_silent",
-        "description": (
-            "DEFAULT START TOOL: Open a URL (in an isolated background browser window) or launch "
-            "a desktop app silently WITHOUT stealing focus or moving the user's mouse, bind to "
-            "its window, and return a screenshot + window_id."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "target": {
-                    "type": "string",
-                    "description": "URL (e.g. 'https://www.bilibili.com') or app name/path (e.g. 'notepad').",
+    _tool(
+        "computer_open_silent",
+        "Open URL or app in background",
+        "Open a URL in a separate background browser window, or launch a desktop app, without "
+        "taking the user's mouse or focus. The new window becomes the bound window. Returns its "
+        "window_id, a screenshot and the list of controls. Start here.",
+        {
+            "target": {
+                "type": "string",
+                "description": "A URL such as 'https://example.com', or an app name or path such as 'Notes' or 'notepad'.",
+            },
+            "watch": {
+                "type": "boolean",
+                "default": False,
+                "description": "True shows the window in front so the user can watch.",
+            },
+            "return_screenshot": _RETURN_SHOT,
+        },
+        ["target"],
+    ),
+    _tool(
+        "computer_wait_for_user_auth",
+        "Hand login or verification to the user",
+        "Use when a page or app asks for a login, QR code scan, SMS code, OAuth consent or a "
+        "CAPTCHA. Shows the window to the user with a note on the Dynamic Island, waits until "
+        "they finish (they press Done, or the login page goes away), puts the window back in "
+        "the background and returns a new screenshot. Never enter passwords or solve "
+        "verification yourself.",
+        {
+            "title": {
+                "type": "string",
+                "description": "Short headline for the user, e.g. 'Please scan the QR code to log in'.",
+            },
+            "reason": {
+                "type": "string",
+                "description": "One line telling the user what to do.",
+            },
+            "auto_pop_window": {
+                "type": "boolean",
+                "default": True,
+                "description": "Bring the window to the front for the user.",
+            },
+            "timeout_sec": {
+                "type": "number",
+                "minimum": 5,
+                "maximum": 600,
+                "default": 180,
+                "description": "How long to wait for the user, in seconds.",
+            },
+            "window_id": _WINDOW_ID,
+        },
+        open_world=False,
+    ),
+    _tool(
+        "computer_list_windows",
+        "List open windows",
+        "List open windows (window_id, app, title, size) and which one is bound right now.",
+        {},
+        read_only=True,
+        idempotent=True,
+        open_world=False,
+    ),
+    _tool(
+        "computer_bind_window",
+        "Bind to a window",
+        "Bind to an open window by window_id or by a word from its title or app name, so later "
+        "actions go to it in the background. Pass 'desktop' to unbind and control the whole "
+        "screen in the foreground (this moves the user's real mouse).",
+        {
+            "target_window": {
+                "type": "string",
+                "description": "window_id, part of the title or app name, or 'desktop' to unbind.",
+            },
+            "execution_mode": {
+                "type": "string",
+                "enum": ["silent_window", "foreground_live"],
+                "default": "silent_window",
+                "description": "silent_window works in the background; foreground_live uses the real mouse and keyboard.",
+            },
+            "return_screenshot": _RETURN_SHOT,
+        },
+        ["target_window"],
+        idempotent=True,
+        open_world=False,
+    ),
+    _tool(
+        "computer_watch_window",
+        "Show or hide the working window",
+        "watch=true brings the bound window to the front so the user can watch; watch=false "
+        "sends it back to the background.",
+        {
+            "watch": {"type": "boolean", "description": "True to show, false to hide."},
+            "window_id": _WINDOW_ID,
+        },
+        ["watch"],
+        idempotent=True,
+        open_world=False,
+    ),
+    _tool(
+        "computer_batch",
+        "Run several actions at once",
+        "Run 2 to 12 predictable actions in one call and get one screenshot at the end. Stops at "
+        "the first step that fails and says which one. Each action is an object with 'action' "
+        "set to click, type, key, scroll, move, drag, open or wait, plus that action's fields, "
+        "e.g. [{\"action\":\"click\",\"element_index\":3}, {\"action\":\"type\",\"text\":\"hello\","
+        "\"press_enter\":true}, {\"action\":\"wait\",\"seconds\":0.8}].",
+        {
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 12,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["click", "type", "key", "scroll", "move", "drag", "open", "wait"],
+                        }
+                    },
+                    "required": ["action"],
                 },
-                "watch": {
-                    "type": "boolean",
-                    "description": "False (default) = silent background execution; True = show window in front so user can watch.",
-                    "default": False,
-                },
-                "return_screenshot": {"type": "boolean", "default": True},
             },
-            "required": ["target"],
+            "window_id": _WINDOW_ID,
+            "monitor": _MONITOR,
+            "return_screenshot": _RETURN_SHOT,
         },
-    },
-    {
-        "name": "computer_wait_for_user_auth",
-        "description": (
-            "LOGIN / QR SCAN / OAUTH / CAPTCHA HANDOFF VIA MACBOOK DYNAMIC ISLAND: Call this whenever "
-            "the target website or app requires user login, QR code scan, SMS code, OAuth consent, or "
-            "human verification. Expands the MacBook Dynamic Island with an amber glow, brings the "
-            "window forward for the user, waits until they click '我已完成' on the Dynamic Island (or "
-            "auto-detects login completion!), tucks the window back into silent background, and returns "
-            "a fresh screenshot so you can immediately continue the task!"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "title": {
-                    "type": "string",
-                    "description": "Short Dynamic Island headline, e.g. '需要扫码登录 B 站' or '请完成安全验证'.",
-                },
-                "reason": {
-                    "type": "string",
-                    "description": "Clear 1-line instruction shown inside the Dynamic Island card.",
-                },
-                "auto_pop_window": {
-                    "type": "boolean",
-                    "description": "True (default) automatically brings the target login window to the front.",
-                    "default": True,
-                },
-                "timeout_sec": {
-                    "type": "number",
-                    "description": "Max seconds to wait for user login/auth completion (default 180).",
-                    "default": 180,
-                },
-                "window_id": {"type": "string"},
+        ["actions"],
+    ),
+    _tool(
+        "computer_screenshot",
+        "Take a screenshot",
+        "Capture the bound window (or the whole monitor when nothing is bound, or when "
+        "force_desktop is true) with a 0-1000 ruler, plus the numbered list of controls.",
+        {
+            "window_id": _WINDOW_ID,
+            "monitor": _MONITOR,
+            "force_desktop": {
+                "type": "boolean",
+                "default": False,
+                "description": "Capture the whole monitor instead of the bound window.",
+            },
+            "draw_grid": {
+                "type": "boolean",
+                "default": True,
+                "description": "Draw the 0-1000 coordinate ruler on the image.",
             },
         },
-    },
-    {
-        "name": "computer_list_windows",
-        "description": (
-            "List all open application windows (window_id, app, title, size) and current "
-            "silent/foreground session binding."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "computer_bind_window",
-        "description": (
-            "Lock onto a specific open window by `window_id` or title/app keyword (e.g. 'Chrome', "
-            "'Notepad') for silent background control without touching the user's physical mouse. "
-            "Pass 'desktop' to unbind and switch to full-screen foreground control."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "target_window": {
-                    "type": "string",
-                    "description": "Window ID, title/app substring, or 'desktop' to unbind.",
-                },
-                "execution_mode": {
-                    "type": "string",
-                    "enum": ["silent_window", "foreground_live"],
-                    "default": "silent_window",
-                },
-                "return_screenshot": {"type": "boolean", "default": True},
-            },
-            "required": ["target_window"],
+        read_only=True,
+        open_world=False,
+    ),
+    _tool(
+        "computer_click",
+        "Click",
+        "Click a control by element_index (preferred) or at x/y (0-1000). Works in the "
+        "background when a window is bound.",
+        {
+            "element_index": _ELEMENT_INDEX,
+            "x": {**_COORD, "description": "Horizontal position, 0-1000."},
+            "y": {**_COORD, "description": "Vertical position, 0-1000."},
+            "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+            "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "2 for a double-click."},
+            "window_id": _WINDOW_ID,
+            "monitor": _MONITOR,
+            "return_screenshot": _RETURN_SHOT,
         },
-    },
-    {
-        "name": "computer_watch_window",
-        "description": (
-            "Bring the bound silent window to the front so the user can watch the live process "
-            "(`watch=true`), or tuck it back behind active windows for silent execution (`watch=false`)."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "watch": {
-                    "type": "boolean",
-                    "description": "True = bring window to front to watch; False = send back to silent background.",
-                },
-                "window_id": {"type": "string", "description": "Optional explicit window_id."},
-            },
-            "required": ["watch"],
+    ),
+    _tool(
+        "computer_type",
+        "Type text",
+        "Type text (any language, symbols, emoji). Give element_index or x/y to click the field "
+        "first; otherwise text goes to the focused field. In background windows the text is "
+        "inserted directly, without touching the user's clipboard.",
+        {
+            "text": {"type": "string", "description": "Text to type."},
+            "element_index": _ELEMENT_INDEX,
+            "x": {**_COORD, "description": "Optional field position to click first, 0-1000."},
+            "y": {**_COORD, "description": "Optional field position to click first, 0-1000."},
+            "clear_first": {"type": "boolean", "default": False, "description": "Clear the field before typing."},
+            "press_enter": {"type": "boolean", "default": False, "description": "Press Enter after typing."},
+            "window_id": _WINDOW_ID,
+            "monitor": _MONITOR,
+            "return_screenshot": _RETURN_SHOT,
         },
-    },
-    {
-        "name": "computer_batch",
-        "description": (
-            "HIGH-SPEED MULTI-STEP EXECUTION: Run 2..12 UI actions in one rapid burst (e.g. "
-            "click input -> type text -> press enter -> wait) and return a single post-batch screenshot."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "actions": {
-                    "type": "array",
-                    "description": (
-                        "Ordered action objects, e.g. ["
-                        "{'action':'click','x':480,'y':160}, "
-                        "{'action':'type','text':'AI 短视频','press_enter':true}, "
-                        "{'action':'wait','seconds':0.6}]"
-                    ),
-                    "items": {"type": "object"},
-                },
-                "window_id": {"type": "string"},
-                "monitor": {"type": "integer", "default": 1},
-                "return_screenshot": {"type": "boolean", "default": True},
-            },
-            "required": ["actions"],
+        ["text"],
+    ),
+    _tool(
+        "computer_key",
+        "Press a key or shortcut",
+        "Press one key or a shortcut, e.g. 'enter', 'esc', 'tab', 'pagedown', 'ctrl+l', 'cmd+t'.",
+        {
+            "keys": {"type": "string", "description": "Key name, or keys joined with '+'."},
+            "window_id": _WINDOW_ID,
+            "monitor": _MONITOR,
+            "return_screenshot": _RETURN_SHOT,
         },
-    },
-    {
-        "name": "computer_screenshot",
-        "description": (
-            "Capture a live screenshot (captures ONLY the bound silent window if bound, or full "
-            "monitor if unbound/force_desktop=true) with 0..1000 coordinate ruler & AI cursor."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "monitor": {"type": "integer", "default": 1},
-                "window_id": {"type": "string", "description": "Optional specific window_id to capture."},
-                "force_desktop": {
-                    "type": "boolean",
-                    "description": "Set True to capture the entire monitor instead of the bound window.",
-                    "default": False,
-                },
-                "draw_grid": {"type": "boolean", "default": True},
-            },
+        ["keys"],
+    ),
+    _tool(
+        "computer_scroll",
+        "Scroll",
+        "Scroll the bound window (or the screen at x/y). One tick is roughly one mouse-wheel notch.",
+        {
+            "direction": {"type": "string", "enum": ["down", "up", "left", "right"], "default": "down"},
+            "ticks": {"type": "integer", "minimum": 1, "maximum": 30, "default": 5},
+            "x": {**_COORD, "description": "Where to scroll, 0-1000. Defaults to the centre."},
+            "y": {**_COORD, "description": "Where to scroll, 0-1000. Defaults to the centre."},
+            "window_id": _WINDOW_ID,
+            "monitor": _MONITOR,
+            "return_screenshot": _RETURN_SHOT,
         },
-    },
-    {
-        "name": "computer_click",
-        "description": (
-            "Click, double-click, or right-click at normalized (x, y) in [0, 1000] (or by "
-            "`element_index`). Runs silently in background when a window is bound."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "x": {"type": "number", "description": "Horizontal coordinate in [0, 1000]."},
-                "y": {"type": "number", "description": "Vertical coordinate in [0, 1000]."},
-                "element_index": {
-                    "type": "integer",
-                    "description": "Optional UI element index from window element list.",
-                },
-                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
-                "clicks": {"type": "integer", "default": 1},
-                "window_id": {"type": "string"},
-                "monitor": {"type": "integer", "default": 1},
-                "return_screenshot": {"type": "boolean", "default": True},
-            },
+    ),
+    _tool(
+        "computer_drag",
+        "Drag",
+        "Press at (start_x, start_y), move to (end_x, end_y) and release. All values 0-1000.",
+        {
+            "start_x": _COORD,
+            "start_y": _COORD,
+            "end_x": _COORD,
+            "end_y": _COORD,
+            "window_id": _WINDOW_ID,
+            "monitor": _MONITOR,
+            "return_screenshot": _RETURN_SHOT,
         },
-    },
-    {
-        "name": "computer_type",
-        "description": (
-            "Type text (Chinese, English, symbols, Emoji). In silent window mode, injects Unicode "
-            "directly into the background window WITHOUT touching the user's clipboard or focus!"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "text": {"type": "string", "description": "Text content to type."},
-                "x": {"type": "number", "description": "Optional [0, 1000] X to click first."},
-                "y": {"type": "number", "description": "Optional [0, 1000] Y to click first."},
-                "element_index": {"type": "integer"},
-                "clear_first": {"type": "boolean", "default": False},
-                "press_enter": {"type": "boolean", "default": False},
-                "window_id": {"type": "string"},
-                "monitor": {"type": "integer", "default": 1},
-                "return_screenshot": {"type": "boolean", "default": True},
-            },
-            "required": ["text"],
+        ["start_x", "start_y", "end_x", "end_y"],
+    ),
+    _tool(
+        "computer_move",
+        "Hover",
+        "Move the pointer to x/y (0-1000) without clicking, e.g. to open a hover menu.",
+        {
+            "x": _COORD,
+            "y": _COORD,
+            "window_id": _WINDOW_ID,
+            "monitor": _MONITOR,
+            "return_screenshot": {**_RETURN_SHOT, "default": False},
         },
-    },
-    {
-        "name": "computer_key",
-        "description": "Press a single key or shortcut combo ('enter', 'esc', 'tab', 'ctrl+l', 'cmd+t').",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "keys": {"type": "string"},
-                "window_id": {"type": "string"},
-                "monitor": {"type": "integer", "default": 1},
-                "return_screenshot": {"type": "boolean", "default": True},
-            },
-            "required": ["keys"],
+        ["x", "y"],
+    ),
+    _tool(
+        "computer_wait",
+        "Wait, then screenshot",
+        "Wait for a page or app to finish loading (0.05 to 15 seconds), then return a new "
+        "screenshot and control list.",
+        {
+            "seconds": {"type": "number", "minimum": 0.05, "maximum": 15, "default": 0.8},
+            "window_id": _WINDOW_ID,
+            "monitor": _MONITOR,
         },
-    },
-    {
-        "name": "computer_scroll",
-        "description": "Scroll wheel up, down, left, or right (silently in bound window or at x, y).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "direction": {"type": "string", "enum": ["down", "up", "left", "right"], "default": "down"},
-                "ticks": {"type": "integer", "default": 5},
-                "x": {"type": "number"},
-                "y": {"type": "number"},
-                "window_id": {"type": "string"},
-                "monitor": {"type": "integer", "default": 1},
-                "return_screenshot": {"type": "boolean", "default": True},
+        read_only=True,
+        open_world=False,
+    ),
+    _tool(
+        "computer_screen_info",
+        "Show screen and session info",
+        "Report monitors, DPI scaling, number of open windows, the bound window and the plugin "
+        "version. Useful when clicks land in the wrong place.",
+        {},
+        read_only=True,
+        idempotent=True,
+        open_world=False,
+    ),
+    _tool(
+        "computer_check_update",
+        "Check for plugin updates",
+        "Check GitHub for a newer version of this plugin and show the result on the Dynamic "
+        "Island. Pass auto_upgrade=true only when the user asked to upgrade; it downloads and "
+        "installs the new version in place.",
+        {
+            "auto_upgrade": {
+                "type": "boolean",
+                "default": False,
+                "description": "Download and install the newest version now.",
             },
         },
-    },
-    {
-        "name": "computer_drag",
-        "description": "Drag from (start_x, start_y) to (end_x, end_y) in [0, 1000].",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "start_x": {"type": "number"},
-                "start_y": {"type": "number"},
-                "end_x": {"type": "number"},
-                "end_y": {"type": "number"},
-                "window_id": {"type": "string"},
-                "monitor": {"type": "integer", "default": 1},
-                "return_screenshot": {"type": "boolean", "default": True},
-            },
-            "required": ["start_x", "start_y", "end_x", "end_y"],
-        },
-    },
-    {
-        "name": "computer_move",
-        "description": "Move cursor to hover at normalized (x, y) in [0, 1000] without clicking.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "x": {"type": "number"},
-                "y": {"type": "number"},
-                "window_id": {"type": "string"},
-                "monitor": {"type": "integer", "default": 1},
-                "return_screenshot": {"type": "boolean", "default": False},
-            },
-            "required": ["x", "y"],
-        },
-    },
-    {
-        "name": "computer_open",
-        "description": (
-            "Open a URL or desktop application (uses silent background window by default unless "
-            "`silent=false` is passed)."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "target": {"type": "string"},
-                "silent": {"type": "boolean", "default": True},
-                "watch": {"type": "boolean", "default": False},
-                "monitor": {"type": "integer", "default": 1},
-                "return_screenshot": {"type": "boolean", "default": True},
-            },
-            "required": ["target"],
-        },
-    },
-    {
-        "name": "computer_wait",
-        "description": "Wait N seconds for UI/page loading to settle, then return a fresh screenshot.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "seconds": {"type": "number", "default": 0.8},
-                "window_id": {"type": "string"},
-                "monitor": {"type": "integer", "default": 1},
-            },
-        },
-    },
-    {
-        "name": "computer_screen_info",
-        "description": "Inspect connected monitors, open windows count, silent session state, and DPI scaling.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
+    ),
 ]
+
+TOOL_NAMES = {t["name"] for t in TOOLS_SCHEMA}
+
+# Older clients may still call these names; they are accepted but no longer listed.
+TOOL_ALIASES = {"computer_open": "computer_open_silent"}
+
+
+# ----------------------------------------------------------------------
+# Helpers
+# ----------------------------------------------------------------------
+def _text(text: str) -> Dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def _error(text: str) -> Dict[str, Any]:
+    return {"content": [_text(text)], "isError": True}
+
+
+def _opt_float(args: Dict[str, Any], key: str) -> Optional[float]:
+    val = args.get(key)
+    return None if val is None else float(val)
+
+
+def _opt_int(args: Dict[str, Any], key: str) -> Optional[int]:
+    val = args.get(key)
+    return None if val is None else int(val)
+
+
+def _require_target(args: Dict[str, Any], name: str) -> None:
+    """Click-like tools need element_index or both x and y."""
+    has_xy = args.get("x") is not None and args.get("y") is not None
+    if args.get("element_index") is None and not has_xy:
+        if args.get("x") is not None or args.get("y") is not None:
+            raise ToolUsageError(f"{name} needs both x and y (0-1000), or element_index.")
+        raise ToolUsageError(
+            f"{name} needs element_index (from the list under the last screenshot) or x and y (0-1000)."
+        )
+
+
+def format_controls(elements: List[Dict[str, Any]]) -> str:
+    """One line per control, e.g. `[3] input:text "Search" @(480,120) value="ai"`."""
+    lines = []
+    for e in elements:
+        parts = [f"[{e['index']}] {e.get('role') or 'control'}"]
+        name = str(e.get("name") or "").replace('"', "'")
+        if name:
+            parts.append(f'"{name}"')
+        parts.append(f"@({e.get('x')},{e.get('y')})")
+        if e.get("value"):
+            value = str(e["value"]).replace('"', "'")
+            parts.append(f'value="{value}"')
+        if e.get("checked") is not None:
+            parts.append("checked" if e["checked"] else "unchecked")
+        if e.get("disabled"):
+            parts.append("disabled")
+        if e.get("focused"):
+            parts.append("focused")
+        lines.append(" ".join(parts))
+    return "\n".join(lines)
 
 
 def _append_screenshot_blocks(
@@ -382,52 +470,41 @@ def _append_screenshot_blocks(
         window_id=window_id,
         force_desktop=force_desktop,
     )
-    auth_hint = ""
-    if shot.auth_gate and shot.auth_gate.get("needed"):
-        auth_hint = (
-            f"\n[AUTH/VERIFY GATE DETECTED ({shot.auth_gate.get('kind')}): {shot.auth_gate.get('reason')} — "
-            f"DO NOT enter passwords or solve CAPTCHAs yourself! Call `computer_wait_for_user_auth` immediately "
-            f"to wake the user via the MacBook Dynamic Island and auto-resume once completed!]"
-        )
 
     if shot.window_id:
-        elems = ENGINE.get_window_elements(window_id=shot.window_id)[:15]
-        elem_hint = ""
+        header = (
+            f"Window {shot.window_id} \"{shot.window_title}\": "
+            f"{shot.logical_width}x{shot.logical_height}, image {shot.image_width}x{shot.image_height}, "
+            f"pointer at ({shot.cursor_norm_x},{shot.cursor_norm_y})."
+        )
+        try:
+            elems = ENGINE.get_window_elements(window_id=shot.window_id, max_items=MAX_LISTED_CONTROLS)
+        except Exception:
+            elems = []
         if elems:
-            compact = ", ".join(
-                f"[{e['index']}]{e['role']}:'{e['name']}'@({e['x']},{e['y']})" for e in elems
+            body = (
+                "Controls (pass element_index=N to click or type; positions are re-checked "
+                "right before acting):\n" + format_controls(elems)
             )
-            elem_hint = f"\n[Detected Controls: {compact}]"
-        blocks.append(
-            {
-                "type": "text",
-                "text": (
-                    f"[Silent Window #{shot.window_id} '{shot.window_title}': "
-                    f"size={shot.logical_width}x{shot.logical_height}, "
-                    f"image={shot.image_width}x{shot.image_height}, "
-                    f"AI_virtual_cursor=({shot.cursor_norm_x}, {shot.cursor_norm_y}) in 0..1000]"
-                    f"{elem_hint}{auth_hint}"
-                ),
-            }
-        )
+        else:
+            body = "No controls detected in this window; use x/y from the screenshot."
     else:
-        blocks.append(
-            {
-                "type": "text",
-                "text": (
-                    f"[Desktop Screen #{shot.monitor_index}: logical={shot.logical_width}x{shot.logical_height}, "
-                    f"image={shot.image_width}x{shot.image_height}, "
-                    f"cursor=({shot.cursor_norm_x}, {shot.cursor_norm_y}) in 0..1000]{auth_hint}"
-                ),
-            }
+        header = (
+            f"Desktop monitor {shot.monitor_index}: {shot.logical_width}x{shot.logical_height}, "
+            f"image {shot.image_width}x{shot.image_height}, pointer at "
+            f"({shot.cursor_norm_x},{shot.cursor_norm_y})."
         )
-    blocks.append(
-        {
-            "type": "image",
-            "data": shot.jpeg_base64,
-            "mimeType": "image/jpeg",
-        }
-    )
+        body = ""
+
+    if shot.auth_gate and shot.auth_gate.get("needed"):
+        body += (
+            f"\nThis page asks for login or verification ({shot.auth_gate.get('kind')}: "
+            f"{shot.auth_gate.get('reason')}). Do not type passwords or solve it yourself; "
+            "call computer_wait_for_user_auth."
+        )
+
+    blocks.append(_text((header + "\n" + body).strip()))
+    blocks.append({"type": "image", "data": shot.jpeg_base64, "mimeType": "image/jpeg"})
 
 
 def _check_cooldown() -> None:
@@ -440,398 +517,339 @@ def _check_cooldown() -> None:
         else:
             remain = max(1, int(round(_AUTO_COOLDOWN_SECONDS - elapsed)))
             raise EmergencyStopError(
-                f"检测到紧急急停，自动化已锁定（剩余冷却 {remain}s）。请等待用户新指令。"
+                f"The user pressed the emergency stop. Automation is paused for {remain}s more. "
+                "Wait for the user's next instruction before continuing."
             )
 
 
-def _execute_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+# ----------------------------------------------------------------------
+# Tool execution (plain dicts, easy to test)
+# ----------------------------------------------------------------------
+def execute_tool(name: str, args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Run one tool. Returns {"content": [...blocks], "isError": bool}."""
     global _STOP_TRIGGERED_AT
+    args = dict(args or {})
+    name = TOOL_ALIASES.get(name, name)
+    if name not in TOOL_NAMES:
+        return _error(f"Unknown tool '{name}'. Available tools: {', '.join(sorted(TOOL_NAMES))}.")
+
     monitor = int(args.get("monitor", 1) or 1)
     window_id = str(args.get("window_id") or "").strip() or None
     want_shot = bool(args.get("return_screenshot", True))
 
     try:
-        if name == "computer_screen_info":
-            info = ENGINE.get_system_diagnostics()
-            return {
-                "content": [{"type": "text", "text": json.dumps(info, ensure_ascii=False, indent=2)}],
-                "isError": False,
-            }
-
-        if name == "computer_list_windows":
-            payload = {
-                "session": ENGINE.get_session_state(),
-                "windows": ENGINE.list_windows(),
-            }
-            return {
-                "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
-                "isError": False,
-            }
-
-        _check_cooldown()
-        blocks: List[Dict[str, Any]] = []
-
-        if name == "computer_open_silent":
-            ENGINE.set_execution_mode("silent_window")
-            watch = bool(args.get("watch", False))
-            res = ENGINE.open_target(str(args["target"]), silent=True, watch=watch)
-            gate_note = ""
-            if res.get("auth_gate") and res["auth_gate"].get("needed"):
-                gate_note = (
-                    f"\n[AUTH GATE DETECTED: {res['auth_gate'].get('reason')} — "
-                    f"Dynamic Island has notified the user! Call `computer_wait_for_user_auth` now to wait for completion.]"
-                )
-            blocks.append(
-                {
-                    "type": "text",
-                    "text": (
-                        f"Opened in {'visible foreground' if watch else 'silent background'}: "
-                        f"target={res.get('target')}, bound_window_id={res.get('window_id')}{gate_note}"
-                    ),
-                }
-            )
-            if want_shot:
-                time.sleep(0.45)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=res.get("window_id"))
-
-        elif name == "computer_wait_for_user_auth":
-            res = ENGINE.wait_for_user_auth(
-                reason=str(args.get("reason") or "请在弹出的窗口完成扫码登录或授权，完成后点灵动岛「我已完成」继续"),
-                title=str(args.get("title") or "需要你完成登录 / 授权"),
-                auto_pop_window=bool(args.get("auto_pop_window", True)),
-                timeout_sec=float(args.get("timeout_sec", 180.0)),
-                window_id=window_id,
-            )
-            blocks.append({"type": "text", "text": json.dumps(res, ensure_ascii=False)})
-            if res.get("ok") and want_shot:
-                time.sleep(0.25)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=res.get("window_id") or window_id)
-            return {"content": blocks, "isError": not bool(res.get("ok"))}
-
-        elif name == "computer_bind_window":
-            target_win = str(args.get("target_window") or "").strip()
-            mode = str(args.get("execution_mode") or "silent_window").strip()
-            if target_win.lower() in ("desktop", "none", "0"):
-                ENGINE.unbind_window()
-                ENGINE.set_execution_mode("foreground_live")
-                blocks.append({"type": "text", "text": "Unbound window -> switched to full-desktop foreground mode."})
-            else:
-                ENGINE.set_execution_mode(mode)
-                res = ENGINE.bind_window(target_win)
-                if not res.get("ok"):
-                    return {"content": [{"type": "text", "text": str(res.get("error"))}], "isError": True}
-                blocks.append(
-                    {
-                        "type": "text",
-                        "text": f"Bound silent window #{res['bound_window_id']} ({res['bound_window']['display_name']})",
-                    }
-                )
-            if want_shot:
-                _append_screenshot_blocks(blocks, monitor=monitor)
-
-        elif name == "computer_watch_window":
-            res = ENGINE.set_watch_window(watch=bool(args["watch"]), window_id=window_id)
-            return {
-                "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
-                "isError": not bool(res.get("ok")),
-            }
-
-        elif name == "computer_batch":
-            actions = args.get("actions") or []
-            res = ENGINE.execute_batch(actions, monitor_index=monitor, window_id=window_id)
-            blocks.append(
-                {
-                    "type": "text",
-                    "text": f"Batch executed {res.get('executed_count', 0)} actions in {res.get('elapsed_ms', 0)}ms.",
-                }
-            )
-            if want_shot:
-                time.sleep(0.12)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
-
-        elif name == "computer_screenshot":
-            draw_grid = bool(args.get("draw_grid", True))
-            force_desktop = bool(args.get("force_desktop", False))
-            _append_screenshot_blocks(
-                blocks,
-                monitor=monitor,
-                draw_grid=draw_grid,
-                window_id=window_id,
-                force_desktop=force_desktop,
-            )
-
-        elif name == "computer_click":
-            res = ENGINE.click(
-                x=float(args["x"]) if args.get("x") is not None else None,
-                y=float(args["y"]) if args.get("y") is not None else None,
-                button=str(args.get("button", "left")),
-                clicks=int(args.get("clicks", 1)),
-                monitor_index=monitor,
-                window_id=window_id,
-                element_index=int(args["element_index"]) if args.get("element_index") is not None else None,
-            )
-            tag = "Silently clicked" if res.get("silent") else "Clicked"
-            blocks.append(
-                {"type": "text", "text": f"{tag} ({res['x']}, {res['y']}) [{res['button']} x{res['clicks']}]"}
-            )
-            if want_shot:
-                time.sleep(0.10)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
-
-        elif name == "computer_type":
-            res = ENGINE.type_text(
-                text=str(args["text"]),
-                x=float(args["x"]) if args.get("x") is not None else None,
-                y=float(args["y"]) if args.get("y") is not None else None,
-                clear_first=bool(args.get("clear_first", False)),
-                press_enter=bool(args.get("press_enter", False)),
-                monitor_index=monitor,
-                window_id=window_id,
-                element_index=int(args["element_index"]) if args.get("element_index") is not None else None,
-            )
-            tag = "Silently typed" if res.get("silent") else "Typed"
-            blocks.append(
-                {
-                    "type": "text",
-                    "text": f"{tag} {res['typed_length']} chars (press_enter={res['press_enter']})",
-                }
-            )
-            if want_shot:
-                time.sleep(0.10)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
-
-        elif name == "computer_key":
-            res = ENGINE.press_key(str(args["keys"]), window_id=window_id)
-            blocks.append({"type": "text", "text": f"Pressed key: {res.get('keys')} (silent={res.get('silent')})"})
-            if want_shot:
-                time.sleep(0.10)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
-
-        elif name == "computer_scroll":
-            res = ENGINE.scroll(
-                direction=str(args.get("direction", "down")),
-                ticks=int(args.get("ticks", 5)),
-                x=float(args["x"]) if args.get("x") is not None else None,
-                y=float(args["y"]) if args.get("y") is not None else None,
-                monitor_index=monitor,
-                window_id=window_id,
-            )
-            blocks.append(
-                {"type": "text", "text": f"Scrolled {res['direction']} ({res['ticks']} ticks, silent={res.get('silent')})"}
-            )
-            if want_shot:
-                time.sleep(0.10)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
-
-        elif name == "computer_drag":
-            res = ENGINE.drag(
-                start_x=float(args["start_x"]),
-                start_y=float(args["start_y"]),
-                end_x=float(args["end_x"]),
-                end_y=float(args["end_y"]),
-                monitor_index=monitor,
-                window_id=window_id,
-            )
-            blocks.append(
-                {"type": "text", "text": f"Dragged to ({res['end_x']}, {res['end_y']})"}
-            )
-            if want_shot:
-                time.sleep(0.12)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
-
-        elif name == "computer_move":
-            res = ENGINE.move(
-                x=float(args["x"]),
-                y=float(args["y"]),
-                monitor_index=monitor,
-                window_id=window_id,
-            )
-            blocks.append({"type": "text", "text": f"Moved cursor to ({res['x']}, {res['y']})"})
-            if bool(args.get("return_screenshot", False)):
-                time.sleep(0.08)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
-
-        elif name == "computer_open":
-            res = ENGINE.open_target(
-                str(args["target"]),
-                silent=args.get("silent", True),
-                watch=args.get("watch", False),
-            )
-            blocks.append(
-                {
-                    "type": "text",
-                    "text": f"Opened target: {res.get('target')} (silent={res.get('silent')}, window_id={res.get('window_id')})",
-                }
-            )
-            if want_shot:
-                time.sleep(0.5)
-                _append_screenshot_blocks(blocks, monitor=monitor, window_id=res.get("window_id"))
-
-        elif name == "computer_wait":
-            secs = max(0.05, min(15.0, float(args.get("seconds", 0.8))))
-            time.sleep(secs)
-            blocks.append({"type": "text", "text": f"Waited {secs:.2f}s"})
-            _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
-
-        else:
-            return {
-                "content": [{"type": "text", "text": f"Unknown tool: {name}"}],
-                "isError": True,
-            }
-
-        return {"content": blocks, "isError": False}
-
+        result = _dispatch(name, args, monitor, window_id, want_shot)
     except EmergencyStopError as stop_err:
-        _STOP_TRIGGERED_AT = time.time()
-        return {
-            "content": [{"type": "text", "text": f"🛑 EMERGENCY STOP: {stop_err}"}],
-            "isError": True,
-        }
-    except Exception as exc:
-        sys.stderr.write(f"[agy-computer-use] Tool {name} error: {traceback.format_exc()}\n")
-        return {
-            "content": [{"type": "text", "text": f"Tool execution error: {exc}"}],
-            "isError": True,
-        }
+        if not _STOP_TRIGGERED_AT:
+            _STOP_TRIGGERED_AT = time.time()
+        return _error(f"Emergency stop: {stop_err}")
+    except ToolUsageError as usage_err:
+        return _error(str(usage_err))
+    except KeyError as missing:
+        return _error(f"Missing required argument {missing} for {name}.")
+    except (TypeError, ValueError) as bad:
+        return _error(f"Invalid argument for {name}: {bad}")
+    except Exception as exc:  # unexpected engine failure
+        sys.stderr.write(f"[agy-computer-use] {name} failed:\n{traceback.format_exc()}\n")
+        return _error(
+            f"{name} failed: {exc}. Try computer_screenshot to see the current state, or "
+            "computer_screen_info if the problem continues."
+        )
 
-
-def _send_jsonrpc(payload: Dict[str, Any]) -> None:
-    line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    _MCP_STDOUT.write(line + "\n")
-    _MCP_STDOUT.flush()
-
-
-def _decorate_modern_result(
-    result: Dict[str, Any], params: Optional[Dict[str, Any]]
-) -> Dict[str, Any]:
-    if isinstance(params, dict):
-        meta = params.get("_meta")
-        if isinstance(meta, dict) and meta.get("io.modelcontextprotocol/protocolVersion") == "2026-07-28":
-            result.setdefault("resultType", "complete")
-            result.setdefault(
-                "_meta",
-                {
-                    "io.modelcontextprotocol/serverInfo": {
-                        "name": SERVER_NAME,
-                        "version": SERVER_VERSION,
-                    }
-                },
-            )
+    if name != "computer_check_update":
+        banner = UPDATER.pop_session_banner()
+        if banner:
+            for blk in result["content"]:
+                if blk.get("type") == "text":
+                    blk["text"] = str(blk.get("text") or "") + banner
+                    break
+            else:
+                result["content"].append(_text(banner.strip()))
     return result
 
 
-def handle_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    method = msg.get("method")
-    req_id = msg.get("id")
-    params = msg.get("params") or {}
+def _dispatch(
+    name: str, args: Dict[str, Any], monitor: int, window_id: Optional[str], want_shot: bool
+) -> Dict[str, Any]:
+    if name == "computer_check_update":
+        if bool(args.get("auto_upgrade", False)):
+            up_res = UPDATER.perform_self_upgrade()
+            return {
+                "content": [_text(json.dumps(up_res, ensure_ascii=False, indent=2))],
+                "isError": not bool(up_res.get("ok")),
+            }
+        chk = UPDATER.check_for_update(force=True, notify_hud=True)
+        return {"content": [_text(json.dumps(chk, ensure_ascii=False, indent=2))], "isError": False}
 
-    if req_id is None:
-        return None
+    if name == "computer_screen_info":
+        info = ENGINE.get_system_diagnostics()
+        return {"content": [_text(json.dumps(info, ensure_ascii=False, indent=2))], "isError": False}
 
-    if method == "initialize":
-        requested_ver = str(params.get("protocolVersion") or "2025-06-18")
-        negotiated = requested_ver if requested_ver in SUPPORTED_VERSIONS else "2025-06-18"
-        res = {
-            "protocolVersion": negotiated,
-            "capabilities": {
-                "tools": {"listChanged": False},
-            },
-            "serverInfo": {
-                "name": SERVER_NAME,
-                "version": SERVER_VERSION,
-            },
-            "instructions": SERVER_INSTRUCTIONS,
-        }
-        return {"jsonrpc": "2.0", "id": req_id, "result": res}
+    if name == "computer_list_windows":
+        payload = {"session": ENGINE.get_session_state(), "windows": ENGINE.list_windows()}
+        return {"content": [_text(json.dumps(payload, ensure_ascii=False, indent=2))], "isError": False}
 
-    if method == "ping":
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": _decorate_modern_result({}, params),
-        }
+    _check_cooldown()
+    blocks: List[Dict[str, Any]] = []
 
-    if method == "tools/list":
-        res = _decorate_modern_result({"tools": TOOLS_SCHEMA}, params)
-        return {"jsonrpc": "2.0", "id": req_id, "result": res}
+    if name == "computer_open_silent":
+        target = str(args["target"]).strip()
+        if not target:
+            raise ToolUsageError("target is empty. Pass a URL or an app name.")
+        ENGINE.set_execution_mode("silent_window")
+        watch = bool(args.get("watch", False))
+        res = ENGINE.open_target(target, silent=True, watch=watch)
+        if not res.get("ok"):
+            return _error(str(res.get("error") or f"Could not open {target}."))
+        new_wid = res.get("window_id")
+        where = "in front" if watch else "in the background"
+        if new_wid:
+            blocks.append(_text(f"Opened {res.get('target')} {where} as window {new_wid} (now bound)."))
+        else:
+            blocks.append(
+                _text(
+                    f"Asked the system to open {res.get('target')}, but no window could be bound. "
+                    "Call computer_list_windows and computer_bind_window to pick it."
+                )
+            )
+        if want_shot and new_wid:
+            time.sleep(0.45)
+            _append_screenshot_blocks(blocks, monitor=monitor, window_id=new_wid)
+        return {"content": blocks, "isError": False}
 
-    if method == "tools/call":
-        tool_name = str(params.get("name") or "")
-        tool_args = params.get("arguments") or {}
-        if not isinstance(tool_args, dict):
-            tool_args = {}
-        call_res = _execute_tool(tool_name, tool_args)
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": _decorate_modern_result(call_res, params),
-        }
+    if name == "computer_wait_for_user_auth":
+        res = ENGINE.wait_for_user_auth(
+            reason=str(args.get("reason") or "请在弹出的窗口完成登录或验证，完成后点灵动岛「我已完成」继续"),
+            title=str(args.get("title") or "需要你完成登录 / 验证"),
+            auto_pop_window=bool(args.get("auto_pop_window", True)),
+            timeout_sec=float(args.get("timeout_sec", 180.0)),
+            window_id=window_id,
+        )
+        if res.get("ok"):
+            blocks.append(_text(f"The user finished ({res.get('resolved_by')}). Continuing in the background."))
+            time.sleep(0.25)
+            _append_screenshot_blocks(blocks, monitor=monitor, window_id=res.get("window_id") or window_id)
+            return {"content": blocks, "isError": False}
+        return _error(
+            "The user has not finished yet (timed out). The note stays on the Dynamic Island; "
+            "ask the user whether to keep waiting, then call computer_wait_for_user_auth again."
+        )
 
-    if method == "resources/list":
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": _decorate_modern_result({"resources": []}, params),
-        }
+    if name == "computer_bind_window":
+        target_win = str(args.get("target_window") or "").strip()
+        mode = str(args.get("execution_mode") or "silent_window").strip()
+        if target_win.lower() in ("desktop", "none", "0", ""):
+            ENGINE.unbind_window()
+            ENGINE.set_execution_mode("foreground_live")
+            blocks.append(_text("Unbound. Actions now use the whole screen and the real mouse."))
+        else:
+            ENGINE.set_execution_mode(mode)
+            res = ENGINE.bind_window(target_win)
+            if not res.get("ok"):
+                return _error(str(res.get("error")))
+            win = res.get("bound_window") or {}
+            label = win.get("display_name") or win.get("title") or ""
+            blocks.append(_text(f"Bound window {res.get('bound_window_id')} ({label})."))
+        if want_shot:
+            _append_screenshot_blocks(blocks, monitor=monitor)
+        return {"content": blocks, "isError": False}
 
-    if method == "resources/templates/list":
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": _decorate_modern_result({"resourceTemplates": []}, params),
-        }
+    if name == "computer_watch_window":
+        res = ENGINE.set_watch_window(watch=bool(args["watch"]), window_id=window_id)
+        if not res.get("ok"):
+            return _error(str(res.get("error") or "No bound window to show or hide. Bind one first."))
+        state = "shown in front" if args["watch"] else "moved to the background"
+        return {"content": [_text(f"Window {state}.")], "isError": False}
 
-    if method == "prompts/list":
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": _decorate_modern_result({"prompts": []}, params),
-        }
+    if name == "computer_batch":
+        actions = args.get("actions")
+        if not isinstance(actions, list) or not actions:
+            raise ToolUsageError(
+                "actions must be a non-empty list, e.g. [{\"action\":\"click\",\"element_index\":3}]."
+            )
+        res = ENGINE.execute_batch(actions, monitor_index=monitor, window_id=window_id)
+        summary = (
+            f"Ran {res.get('executed_count', 0)} of {min(12, len(actions))} actions "
+            f"in {res.get('elapsed_ms', 0)} ms."
+        )
+        if res.get("skipped_after_12"):
+            summary += f" {res['skipped_after_12']} actions after the 12th were skipped."
+        failed = res.get("failed")
+        if failed:
+            summary += f" Step {failed.get('step')} ({failed.get('action') or '?'}) failed: {failed.get('error')}"
+        blocks.append(_text(summary))
+        if want_shot:
+            time.sleep(0.12)
+            _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
+        return {"content": blocks, "isError": bool(failed)}
 
-    return {
-        "jsonrpc": "2.0",
-        "id": req_id,
-        "error": {"code": -32601, "message": f"Method not found: {method}"},
-    }
+    if name == "computer_screenshot":
+        _append_screenshot_blocks(
+            blocks,
+            monitor=monitor,
+            draw_grid=bool(args.get("draw_grid", True)),
+            window_id=window_id,
+            force_desktop=bool(args.get("force_desktop", False)),
+        )
+        return {"content": blocks, "isError": False}
+
+    if name == "computer_click":
+        _require_target(args, name)
+        res = ENGINE.click(
+            x=_opt_float(args, "x"),
+            y=_opt_float(args, "y"),
+            button=str(args.get("button", "left")),
+            clicks=int(args.get("clicks", 1)),
+            monitor_index=monitor,
+            window_id=window_id,
+            element_index=_opt_int(args, "element_index"),
+        )
+        what = f"control [{args['element_index']}]" if args.get("element_index") is not None else "point"
+        where = ", background" if res.get("silent") else ""
+        blocks.append(
+            _text(f"Clicked {what} at ({res['x']},{res['y']}) ({res['button']} x{res['clicks']}{where}).")
+        )
+        delay = 0.10
+
+    elif name == "computer_type":
+        if (args.get("x") is None) != (args.get("y") is None):
+            raise ToolUsageError("computer_type needs both x and y, or neither.")
+        res = ENGINE.type_text(
+            text=str(args["text"]),
+            x=_opt_float(args, "x"),
+            y=_opt_float(args, "y"),
+            clear_first=bool(args.get("clear_first", False)),
+            press_enter=bool(args.get("press_enter", False)),
+            monitor_index=monitor,
+            window_id=window_id,
+            element_index=_opt_int(args, "element_index"),
+        )
+        enter = " and pressed Enter" if res["press_enter"] else ""
+        blocks.append(_text(f"Typed {res['typed_length']} characters{enter}."))
+        delay = 0.10
+
+    elif name == "computer_key":
+        res = ENGINE.press_key(str(args["keys"]), window_id=window_id)
+        blocks.append(_text(f"Pressed {res.get('keys')}."))
+        delay = 0.10
+
+    elif name == "computer_scroll":
+        res = ENGINE.scroll(
+            direction=str(args.get("direction", "down")),
+            ticks=int(args.get("ticks", 5)),
+            x=_opt_float(args, "x"),
+            y=_opt_float(args, "y"),
+            monitor_index=monitor,
+            window_id=window_id,
+        )
+        blocks.append(_text(f"Scrolled {res['direction']} {res['ticks']} ticks."))
+        delay = 0.10
+
+    elif name == "computer_drag":
+        res = ENGINE.drag(
+            start_x=float(args["start_x"]),
+            start_y=float(args["start_y"]),
+            end_x=float(args["end_x"]),
+            end_y=float(args["end_y"]),
+            monitor_index=monitor,
+            window_id=window_id,
+        )
+        blocks.append(_text(f"Dragged to ({res['end_x']},{res['end_y']})."))
+        delay = 0.12
+
+    elif name == "computer_move":
+        res = ENGINE.move(x=float(args["x"]), y=float(args["y"]), monitor_index=monitor, window_id=window_id)
+        blocks.append(_text(f"Moved pointer to ({res['x']},{res['y']})."))
+        want_shot = bool(args.get("return_screenshot", False))
+        delay = 0.08
+
+    elif name == "computer_wait":
+        secs = max(0.05, min(15.0, float(args.get("seconds", 0.8))))
+        time.sleep(secs)
+        blocks.append(_text(f"Waited {secs:.2f}s."))
+        want_shot = True
+        delay = 0.0
+
+    else:  # pragma: no cover - guarded by TOOL_NAMES
+        return _error(f"Unknown tool '{name}'.")
+
+    if want_shot:
+        if delay:
+            time.sleep(delay)
+        _append_screenshot_blocks(blocks, monitor=monitor, window_id=window_id)
+    return {"content": blocks, "isError": False}
+
+
+# ----------------------------------------------------------------------
+# MCP server (official Python SDK)
+# ----------------------------------------------------------------------
+def build_server() -> Any:
+    import anyio
+    import mcp_types as types
+    from mcp.server.lowlevel import Server
+
+    tools = [
+        types.Tool(
+            name=t["name"],
+            title=t["title"],
+            description=t["description"],
+            input_schema=t["inputSchema"],
+            annotations=types.ToolAnnotations(
+                title=t["title"],
+                read_only_hint=t["annotations"]["readOnlyHint"],
+                destructive_hint=t["annotations"]["destructiveHint"],
+                idempotent_hint=t["annotations"]["idempotentHint"],
+                open_world_hint=t["annotations"]["openWorldHint"],
+            ),
+        )
+        for t in TOOLS_SCHEMA
+    ]
+    # One worker thread: desktop actions must run one at a time, in order.
+    limiter = anyio.CapacityLimiter(1)
+
+    def to_mcp(block: Dict[str, Any]) -> Any:
+        if block.get("type") == "image":
+            return types.ImageContent(
+                type="image", data=block["data"], mime_type=block.get("mimeType", "image/jpeg")
+            )
+        return types.TextContent(type="text", text=str(block.get("text", "")))
+
+    async def on_list_tools(ctx: Any, params: Any) -> Any:
+        UPDATER.start_background_check()
+        return types.ListToolsResult(tools=tools)
+
+    async def on_call_tool(ctx: Any, params: Any) -> Any:
+        UPDATER.start_background_check()
+        res = await anyio.to_thread.run_sync(
+            execute_tool, params.name, params.arguments or {}, limiter=limiter
+        )
+        return types.CallToolResult(
+            content=[to_mcp(b) for b in res.get("content", [])],
+            is_error=bool(res.get("isError")),
+        )
+
+    return Server(
+        SERVER_NAME,
+        version=SERVER_VERSION,
+        title="Dynamic Island Computer Use",
+        instructions=SERVER_INSTRUCTIONS,
+        on_list_tools=on_list_tools,
+        on_call_tool=on_call_tool,
+    )
+
+
+async def _serve() -> None:
+    from mcp.server.stdio import stdio_server
+
+    server = build_server()
+    async with stdio_server() as (read_stream, write_stream):
+        await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
 def main() -> None:
-    if hasattr(sys.stdin, "reconfigure"):
-        try:
-            sys.stdin.reconfigure(encoding="utf-8")
-        except Exception:
-            pass
+    import anyio
 
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError as err:
-            _send_jsonrpc(
-                {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32700, "message": f"Parse error: {err}"},
-                }
-            )
-            continue
-
-        try:
-            resp = handle_message(msg)
-            if resp is not None:
-                _send_jsonrpc(resp)
-        except Exception as err:
-            sys.stderr.write(f"[agy-computer-use] Fatal handler error: {traceback.format_exc()}\n")
-            if isinstance(msg, dict) and msg.get("id") is not None:
-                _send_jsonrpc(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": msg["id"],
-                        "error": {"code": -32603, "message": f"Internal error: {err}"},
-                    }
-                )
+    anyio.run(_serve)
 
 
 if __name__ == "__main__":

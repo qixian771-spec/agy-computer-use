@@ -45,26 +45,26 @@ struct ScreenIslandMetrics {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let sf = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         var topInset: CGFloat = 0
-        if let s = screen {
+        if #available(macOS 12.0, *), let s = screen {
             topInset = s.safeAreaInsets.top
-        }
-        if topInset > 0, let s = screen {
-            let nh = max(30.0, topInset)
-            var nw: CGFloat = 188.0
-            var cx: CGFloat = sf.midX
-            if let leftArea = s.auxiliaryTopLeftArea,
-               let rightArea = s.auxiliaryTopRightArea,
-               rightArea.minX > leftArea.maxX {
-                nw = max(156.0, min(260.0, rightArea.minX - leftArea.maxX))
-                cx = (leftArea.maxX + rightArea.minX) / 2.0
+            if topInset > 0 {
+                let nh = max(30.0, topInset)
+                var nw: CGFloat = 188.0
+                var cx: CGFloat = sf.midX
+                if let leftArea = s.auxiliaryTopLeftArea,
+                   let rightArea = s.auxiliaryTopRightArea,
+                   rightArea.minX > leftArea.maxX {
+                    nw = max(156.0, min(260.0, rightArea.minX - leftArea.maxX))
+                    cx = (leftArea.maxX + rightArea.minX) / 2.0
+                }
+                return ScreenIslandMetrics(
+                    screenFrame: sf,
+                    hasHardwareNotch: true,
+                    notchWidth: nw,
+                    notchHeight: nh,
+                    centerX: cx
+                )
             }
-            return ScreenIslandMetrics(
-                screenFrame: sf,
-                hasHardwareNotch: true,
-                notchWidth: nw,
-                notchHeight: nh,
-                centerX: cx
-            )
         }
         return ScreenIslandMetrics(
             screenFrame: sf,
@@ -81,6 +81,7 @@ enum IslandMode: Equatable {
     case working
     case authRequired
     case permissionRequired
+    case updateAvailable
     case done
     case stopped
 }
@@ -95,6 +96,7 @@ struct IslandButtonSpec {
         case neutral
         case primaryEmerald
         case activeCyan
+        case violet
         case amber
         case danger
     }
@@ -122,6 +124,14 @@ final class SharedHUDState {
     var contentSize: CGSize? = nil
     var permissionSettingURL: String = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 
+    var updateLatestVer: String = ""
+    var updateReleaseURL: String = "https://github.com/qixian771-spec/agy-computer-use/releases/latest"
+    var updateRootDir: String = ""
+    var updatePyExe: String = ""
+    var updateSnoozedVer: String = ""
+    var updateSnoozedTimestamp: Double = 0
+    var upgradeInProgress: Bool = false
+
     let uid = getuid()
     var stateFilePath: String { "/tmp/agy_hud_state_\(uid).json" }
     var pidFilePath: String { "/tmp/agy_hud_\(uid).pid" }
@@ -132,6 +142,8 @@ final class SharedHUDState {
             "stop_ts": stopTimestamp,
             "auth_resolved_ts": authResolvedTimestamp,
             "auth_active": authActive,
+            "update_snoozed_ver": updateSnoozedVer,
+            "update_snoozed_ts": updateSnoozedTimestamp,
             "updated_ts": Date().timeIntervalSince1970,
             "pid": ProcessInfo.processInfo.processIdentifier
         ]
@@ -250,6 +262,11 @@ final class DynamicIslandView: NSView {
                 NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.15, alpha: 1.0),
                 NSColor(calibratedRed: 0.98, green: 0.45, blue: 0.18, alpha: 1.0)
             )
+        case .updateAvailable:
+            return (
+                NSColor(calibratedRed: 0.62, green: 0.42, blue: 0.99, alpha: 1.0),
+                NSColor(calibratedRed: 0.13, green: 0.85, blue: 0.96, alpha: 1.0)
+            )
         case .done:
             return (
                 NSColor(calibratedRed: 0.16, green: 0.88, blue: 0.60, alpha: 1.0),
@@ -275,16 +292,17 @@ final class DynamicIslandView: NSView {
         let bodyRect = currentIslandBodyRect()
         let islandPath = buildIslandPath(bodyRect: bodyRect, bottomRadius: radiusSpring.current)
         let (accentA, accentB) = accentColors()
+        let isCard = (mode == .authRequired || mode == .permissionRequired || mode == .updateAvailable)
 
         // 1. Soft Ambient Aurora Drop Glow + Pure Pitch-Black Notch Body
         NSGraphicsContext.saveGraphicsState()
         let shadow = NSShadow()
         let glowPulse = 0.5 + 0.5 * sin(glowPhase)
-        let shadowAlpha: CGFloat = (mode == .authRequired || mode == .permissionRequired)
-            ? (0.42 + 0.20 * glowPulse)
+        let shadowAlpha: CGFloat = isCard
+            ? (0.40 + 0.18 * glowPulse)
             : (0.28 + 0.10 * glowPulse)
         shadow.shadowColor = accentA.withAlphaComponent(shadowAlpha * alpha)
-        shadow.shadowBlurRadius = (mode == .authRequired || mode == .permissionRequired) ? 18.0 : 12.0
+        shadow.shadowBlurRadius = isCard ? 18.0 : 12.0
         shadow.shadowOffset = NSSize(width: 0, height: 3)
         shadow.set()
 
@@ -296,11 +314,11 @@ final class DynamicIslandView: NSView {
         NSGraphicsContext.saveGraphicsState()
         let clipTop: CGFloat = metrics.hasHardwareNotch ? 2.0 : 0.0
         NSBezierPath(rect: NSRect(x: 0, y: clipTop, width: bounds.width, height: bounds.height - clipTop)).addClip()
-        let borderAlpha: CGFloat = (mode == .authRequired || mode == .permissionRequired)
-            ? (0.62 + 0.25 * glowPulse)
+        let borderAlpha: CGFloat = isCard
+            ? (0.58 + 0.24 * glowPulse)
             : (0.26 + 0.12 * glowPulse)
         accentA.withAlphaComponent(borderAlpha * alpha).setStroke()
-        islandPath.lineWidth = (mode == .authRequired || mode == .permissionRequired) ? 1.6 : 1.05
+        islandPath.lineWidth = isCard ? 1.55 : 1.05
         islandPath.stroke()
         NSGraphicsContext.restoreGraphicsState()
 
@@ -331,6 +349,22 @@ final class DynamicIslandView: NSView {
             check.lineCapStyle = .round
             check.lineJoinStyle = .round
             check.stroke()
+        } else if mode == .updateAvailable {
+            // Bouncing violet-cyan upgrade arrow glyph
+            let bob = 1.6 * sin(glowPhase * 2.1)
+            let cx = eqOriginX + 8.5
+            let cy = wingCenterY + bob
+            let arrow = NSBezierPath()
+            arrow.move(to: NSPoint(x: cx, y: cy + 5.5))
+            arrow.line(to: NSPoint(x: cx, y: cy - 5.5))
+            arrow.move(to: NSPoint(x: cx - 4.5, y: cy - 1.0))
+            arrow.line(to: NSPoint(x: cx, y: cy - 5.5))
+            arrow.line(to: NSPoint(x: cx + 4.5, y: cy - 1.0))
+            accentB.withAlphaComponent(alpha).setStroke()
+            arrow.lineWidth = 2.2
+            arrow.lineCapStyle = .round
+            arrow.lineJoinStyle = .round
+            arrow.stroke()
         } else if mode == .authRequired || mode == .permissionRequired {
             // Pulsing golden lock icon
             let pulse = 1.0 + 0.08 * sin(glowPhase * 1.8)
@@ -377,11 +411,12 @@ final class DynamicIslandView: NSView {
         }
 
         // Right Wing: Compact state badge / orbital indicator (only on notched Macs or Auth/Expanded states so non-notch single row doesn't overlap)
-        if metrics.hasHardwareNotch || mode == .authRequired || mode == .permissionRequired || expandAlphaSpring.current > 0.25 {
+        if metrics.hasHardwareNotch || mode == .authRequired || mode == .permissionRequired || mode == .updateAvailable || expandAlphaSpring.current > 0.25 {
             let rightBadge: String
             switch mode {
             case .authRequired:       rightBadge = "待你授权"
             case .permissionRequired: rightBadge = "系统权限"
+            case .updateAvailable:    rightBadge = "发现更新"
             case .done:               rightBadge = "已完成"
             case .stopped:            rightBadge = "已停止"
             default:                  rightBadge = appBadgeText.isEmpty ? "灵动静默" : appBadgeText
@@ -414,11 +449,12 @@ final class DynamicIslandView: NSView {
         let leftPad: CGFloat = metrics.hasHardwareNotch ? 18.0 : 48.0
         let rightPad: CGFloat = 16.0
         let availW = max(80.0, bodyRect.width - leftPad - rightPad)
+        let isCard = (mode == .authRequired || mode == .permissionRequired || mode == .updateAvailable)
 
         // 1. Primary Live Action Ticker (with smooth vertical slide-fade transition)
         let titleFont = NSFont.systemFont(
-            ofSize: (mode == .authRequired || mode == .permissionRequired) ? 13.2 : 12.5,
-            weight: (mode == .authRequired || mode == .permissionRequired) ? .semibold : .medium
+            ofSize: isCard ? 13.2 : 12.5,
+            weight: isCard ? .semibold : .medium
         )
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
@@ -447,13 +483,13 @@ final class DynamicIslandView: NSView {
             withAttributes: newAttrs
         )
 
-        // 2. Expanded Section (Hover Drawer OR Auth / Permission Takeover Card)
+        // 2. Expanded Section (Hover Drawer OR Auth / Permission / Update Card)
         let expAlpha = max(0.0, min(1.0, expandAlphaSpring.current)) * alpha
         guard expAlpha > 0.06 else { return }
 
         var rowY = contentTopY + 23.0
 
-        if (mode == .authRequired || mode == .permissionRequired) && !subtitleText.isEmpty {
+        if isCard && !subtitleText.isEmpty {
             let subFont = NSFont.systemFont(ofSize: 11.4, weight: .regular)
             let subStyle = NSMutableParagraphStyle()
             subStyle.lineBreakMode = .byTruncatingTail
@@ -485,6 +521,12 @@ final class DynamicIslandView: NSView {
                 ("open_prefs", "打开系统隐私设置", .amber),
                 ("auth_done", "已开启，继续", .primaryEmerald),
                 ("hide", "关闭", .neutral)
+            ]
+        case .updateAvailable:
+            specs = [
+                ("update_now", "⚡ 一键无感升级", .violet),
+                ("update_open_url", "查看更新", .neutral),
+                ("update_snooze", "稍后提醒", .neutral)
             ]
         case .working:
             let watchTitle = (appBadgeText == "前台查看中") ? "切回后台隐身" : "查看真实窗口"
@@ -541,6 +583,10 @@ final class DynamicIslandView: NSView {
             bg = NSColor(calibratedRed: 0.08, green: 0.72, blue: 0.88, alpha: (pressed ? 0.48 : (hovered ? 0.38 : 0.26)) * alpha)
             border = NSColor(calibratedRed: 0.18, green: 0.86, blue: 0.96, alpha: 0.65 * alpha)
             fg = NSColor(calibratedWhite: 1.0, alpha: alpha)
+        case .violet:
+            bg = NSColor(calibratedRed: 0.52, green: 0.34, blue: 0.98, alpha: (pressed ? 0.54 : (hovered ? 0.42 : 0.30)) * alpha)
+            border = NSColor(calibratedRed: 0.70, green: 0.56, blue: 1.0, alpha: 0.74 * alpha)
+            fg = NSColor(calibratedRed: 0.96, green: 0.94, blue: 1.0, alpha: alpha)
         case .amber:
             bg = NSColor(calibratedRed: 0.96, green: 0.65, blue: 0.14, alpha: (pressed ? 0.44 : (hovered ? 0.34 : 0.22)) * alpha)
             border = NSColor(calibratedRed: 0.98, green: 0.78, blue: 0.28, alpha: 0.60 * alpha)
@@ -868,6 +914,13 @@ final class HUDController: NSObject {
             islandView.contentAlphaSpring.target = 1.0
             islandView.expandAlphaSpring.target = 1.0
 
+        case .updateAvailable:
+            islandView.widthSpring.target = 486.0
+            islandView.heightSpring.target = nh + 104.0
+            islandView.radiusSpring.target = 24.0
+            islandView.contentAlphaSpring.target = 1.0
+            islandView.expandAlphaSpring.target = 1.0
+
         case .done, .stopped:
             islandView.widthSpring.target = 356.0
             islandView.heightSpring.target = nh + 36.0
@@ -974,7 +1027,7 @@ final class HUDController: NSObject {
         guard seconds > 0 else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            if self.state.authActive || self.islandView.isHovered {
+            if self.state.authActive || self.state.upgradeInProgress || self.islandView.isHovered {
                 self.scheduleAutoHide(seconds: 4.0)
                 return
             }
@@ -1171,6 +1224,23 @@ final class HUDController: NSObject {
         case "auth_done":
             completeAuthTakeover(text: "授权已完成 · 已切回后台继续执行")
 
+        case "update_now":
+            performOneClickUpgrade()
+
+        case "update_open_url":
+            if let url = URL(string: state.updateReleaseURL) {
+                NSWorkspace.shared.open(url)
+            }
+            suckIntoNotchAndHide()
+
+        case "update_snooze":
+            if !state.updateLatestVer.isEmpty {
+                state.updateSnoozedVer = state.updateLatestVer
+                state.updateSnoozedTimestamp = Date().timeIntervalSince1970
+                state.writeStateToDisk()
+            }
+            suckIntoNotchAndHide()
+
         case "hide":
             state.authActive = false
             state.writeStateToDisk()
@@ -1190,6 +1260,99 @@ final class HUDController: NSObject {
 
         default:
             break
+        }
+    }
+
+    private func performOneClickUpgrade() {
+        guard !state.upgradeInProgress else { return }
+        state.upgradeInProgress = true
+        autoHideWorkItem?.cancel()
+
+        let ver = state.updateLatestVer.isEmpty ? "最新版" : state.updateLatestVer
+        let pyExe = state.updatePyExe
+        let rootDir = state.updateRootDir
+        let fallbackURL = state.updateReleaseURL
+
+        islandView.mode = .working
+        islandView.subtitleText = ""
+        islandView.setStatusText("⏳ 正在从 GitHub 自动升级至 v\(ver)...")
+        updateSpringTargets()
+        ensureFrameLoop()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+            let script = """
+            set -e
+            export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+            if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ]; then
+              ARCH_RUN="/usr/bin/arch -arm64"
+              HUD_ASSET="agy-hud-macos-arm64"
+            else
+              ARCH_RUN=""
+              HUD_ASSET="agy-hud-macos-x86_64"
+            fi
+
+            if [ -n "$AGY_OTA_PY" ] && [ -x "$AGY_OTA_PY" ] && [ -f "$AGY_OTA_ROOT/core/updater.py" ]; then
+              PYTHONPATH="$AGY_OTA_ROOT" $ARCH_RUN "$AGY_OTA_PY" -m core.updater --self-upgrade --target-dir "$AGY_OTA_ROOT"
+              exit $?
+            fi
+
+            if command -v agy >/dev/null 2>&1; then
+              agy plugin install https://github.com/qixian771-spec/agy-computer-use && exit 0
+            fi
+
+            INSTALL_DIR="$HOME/.gemini/agy-computer-use"
+            TMP_OTA="$(mktemp -d /tmp/agy_ota.XXXXXX)"
+            trap 'rm -rf "$TMP_OTA"' EXIT
+            curl -fsSL "https://codeload.github.com/qixian771-spec/agy-computer-use/tar.gz/refs/heads/main" -o "$TMP_OTA/repo.tar.gz"
+            mkdir -p "$TMP_OTA/src" "$INSTALL_DIR/bin"
+            tar -xzf "$TMP_OTA/repo.tar.gz" -C "$TMP_OTA/src" --strip-components=1
+            rsync -a --exclude='bin' --exclude='runtime' --exclude='.venv' "$TMP_OTA/src/" "$INSTALL_DIR/"
+            if curl -fsSL "https://github.com/qixian771-spec/agy-computer-use/releases/latest/download/$HUD_ASSET" -o "$TMP_OTA/hud.new"; then
+              chmod 755 "$TMP_OTA/hud.new"
+              codesign --force --sign - "$TMP_OTA/hud.new" 2>/dev/null || true
+              mv -f "$TMP_OTA/hud.new" "$INSTALL_DIR/bin/agy-hud"
+            fi
+            """
+            proc.arguments = ["-c", script]
+            var env = ProcessInfo.processInfo.environment
+            env["AGY_OTA_PY"] = pyExe
+            env["AGY_OTA_ROOT"] = rootDir
+            proc.environment = env
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+
+            var ok = false
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                ok = (proc.terminationStatus == 0)
+            } catch {
+                ok = false
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.state.upgradeInProgress = false
+                if ok {
+                    self.islandView.mode = .done
+                    self.islandView.setStatusText("✓ 已自动升级到 v\(ver)！新会话即刻生效")
+                    NSSound(named: NSSound.Name("Glass"))?.play()
+                    self.updateSpringTargets()
+                    self.ensureFrameLoop()
+                    self.scheduleAutoHide(seconds: 3.8)
+                } else {
+                    if let url = URL(string: fallbackURL) {
+                        NSWorkspace.shared.open(url)
+                    }
+                    self.islandView.mode = .done
+                    self.islandView.setStatusText("已打开新版本 v\(ver) 下载页面")
+                    self.updateSpringTargets()
+                    self.ensureFrameLoop()
+                    self.scheduleAutoHide(seconds: 3.2)
+                }
+            }
         }
     }
 
@@ -1296,6 +1459,33 @@ final class HUDController: NSObject {
             NSSound(named: NSSound.Name("Glass"))?.play()
             updateSpringTargets()
             ensureFrameLoop()
+
+        case "update":
+            if state.authActive || state.upgradeInProgress || islandView.mode == .working { return }
+            let latestVer = (msg["latest_ver"] as? String) ?? ""
+            let currentVer = (msg["current_ver"] as? String) ?? ""
+            if !latestVer.isEmpty {
+                state.updateLatestVer = latestVer
+            }
+            if let relUrl = msg["release_url"] as? String, !relUrl.isEmpty {
+                state.updateReleaseURL = relUrl
+            }
+            if let rDir = msg["root_dir"] as? String, !rDir.isEmpty {
+                state.updateRootDir = rDir
+            }
+            if let pExe = msg["py_exe"] as? String, !pExe.isEmpty {
+                state.updatePyExe = pExe
+            }
+            let defaultTitle = (!latestVer.isEmpty && !currentVer.isEmpty)
+                ? "🚀 发现新版本 v\(latestVer)（当前 v\(currentVer)）"
+                : "🚀 发现新版本可用"
+            islandView.mode = .updateAvailable
+            islandView.setStatusText((msg["title"] as? String) ?? defaultTitle)
+            islandView.subtitleText = (msg["text"] as? String) ?? "GitHub 仓库已发布新版本 · 点击下方按钮一键无感升级"
+            NSSound(named: NSSound.Name("Pop"))?.play()
+            updateSpringTargets()
+            ensureFrameLoop()
+            scheduleAutoHide(seconds: num(msg, "auto_hide_sec") ?? 18.0)
 
         case "watch":
             let wantWatch = (msg["watching"] as? Bool) ?? ((num(msg, "watching") ?? 1) != 0)
@@ -1441,13 +1631,13 @@ func playWelcomeDemoSequence(send: @escaping ([String: Any]) -> Void) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 3.25) {
         send([
             "cmd": "auth_done",
-            "text": "平时 100% 隐形于刘海 · 干活自动丝滑展开"
+            "text": "发现新版本会自动推送并提供一键无感升级"
         ])
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 4.35) {
         send([
             "cmd": "status",
-            "text": "✓ AGY 灵动岛 v3.1 已就绪",
+            "text": "✓ AGY 灵动岛 v3.3 已就绪",
             "done": true,
             "auto_hide_sec": 1.3
         ])

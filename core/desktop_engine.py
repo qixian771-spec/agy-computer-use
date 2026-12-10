@@ -55,6 +55,7 @@ def _enable_windows_dpi_awareness() -> None:
 _enable_windows_dpi_awareness()
 
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+from core import __version__  # noqa: E402
 from core.hud_bridge import HUD  # noqa: E402
 from core.window_manager import UIElementInfo, WindowInfo, WindowManager  # noqa: E402
 
@@ -95,6 +96,10 @@ class EmergencyStopError(RuntimeError):
     """Raised when emergency stop, Ctrl+Alt+Q hotkey, or corner failsafe is triggered."""
 
 
+class ToolUsageError(ValueError):
+    """A tool was called in a way that cannot work; the message says what to do instead."""
+
+
 class DesktopEngine:
     """Thread-safe cross-platform Computer Use execution engine (Silent Window + Foreground Live)."""
 
@@ -117,6 +122,7 @@ class DesktopEngine:
         self._history: Deque[Dict[str, Any]] = deque(maxlen=80)
         self._last_marker: Optional[Tuple[int, int, str, float]] = None
         self._cached_elements: List[UIElementInfo] = []
+        self._cached_elements_window: Optional[str] = None
 
     def _emit_hud(
         self,
@@ -241,7 +247,13 @@ class DesktopEngine:
             q = str(window_id_or_query).strip()
             win = self.window_manager.get_window(q) or self.window_manager.find_window_by_query(q)
             if not win:
-                return {"ok": False, "error": f"未找到匹配的窗口: {q}"}
+                return {
+                    "ok": False,
+                    "error": (
+                        f"No open window matches '{q}'. Call computer_list_windows to see window "
+                        "ids and titles, or computer_open_silent to open it."
+                    ),
+                }
 
             self.bound_window_id = win.window_id
             self.virtual_cursor_norm = (500, 500)
@@ -287,7 +299,13 @@ class DesktopEngine:
     def _resolve_active_silent_window(self, explicit_window_id: Optional[str] = None) -> Optional[WindowInfo]:
         wid = str(explicit_window_id).strip() if explicit_window_id else None
         if wid:
-            return self.window_manager.get_window(wid)
+            win = self.window_manager.get_window(wid)
+            if win is None:
+                raise ToolUsageError(
+                    f"window_id '{wid}' is not open any more. Call computer_list_windows to see "
+                    "current windows, or computer_open_silent to open the target again."
+                )
+            return win
         if self.execution_mode == "silent_window" and self.bound_window_id:
             win = self.window_manager.get_window(self.bound_window_id)
             if win is None:
@@ -297,13 +315,16 @@ class DesktopEngine:
             return win
         return None
 
-    def get_window_elements(self, window_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_window_elements(
+        self, window_id: Optional[str] = None, max_items: int = 40
+    ) -> List[Dict[str, Any]]:
         with self._lock:
             win = self._resolve_active_silent_window(window_id)
             if not win:
                 return []
-            elems = self.window_manager.get_elements(win.window_id)
+            elems = self.window_manager.get_elements(win.window_id, max_items=max_items)
             self._cached_elements = elems
+            self._cached_elements_window = win.window_id
             return [e.to_dict() for e in elems]
 
     def _coords_from_element_index(
@@ -312,12 +333,29 @@ class DesktopEngine:
         if element_index is None:
             return None
         idx = int(element_index)
-        if not self._cached_elements:
-            self.get_window_elements(window_id=window_id)
+        win = self._resolve_active_silent_window(window_id)
+        if win is None:
+            raise ToolUsageError(
+                "element_index only works on a bound window. Call computer_open_silent or "
+                "computer_bind_window first, or pass x and y instead."
+            )
+        if self.window_manager.is_cdp_window(win.window_id):
+            live = self.window_manager.resolve_element(win.window_id, idx)
+            if live is None:
+                raise ToolUsageError(
+                    f"Element [{idx}] is no longer on the page (it changed since the last "
+                    "screenshot). Take a new computer_screenshot and use the new numbers."
+                )
+            return live
+        if not self._cached_elements or self._cached_elements_window != win.window_id:
+            self.get_window_elements(window_id=win.window_id)
         for e in self._cached_elements:
             if e.index == idx:
                 return float(e.norm_x), float(e.norm_y)
-        return None
+        raise ToolUsageError(
+            f"No control [{idx}] in this window. Take a new computer_screenshot and use the "
+            "numbers it lists, or pass x and y instead."
+        )
 
     def get_session_state(self) -> Dict[str, Any]:
         win = (
@@ -714,10 +752,7 @@ class DesktopEngine:
         with self._lock:
             self.check_not_stopped()
             if element_index is not None and (x is None or y is None):
-                resolved = self._coords_from_element_index(element_index, window_id=window_id)
-                if resolved is None:
-                    raise ValueError(f"未找到编号为 #{element_index} 的窗口控件，请先刷新窗口元素或传入 (x, y)")
-                x, y = resolved
+                x, y = self._coords_from_element_index(element_index, window_id=window_id)
 
             if x is None or y is None:
                 x, y = float(self.virtual_cursor_norm[0]), float(self.virtual_cursor_norm[1])
@@ -1012,9 +1047,7 @@ class DesktopEngine:
         with self._lock:
             self.check_not_stopped()
             if element_index is not None and (x is None or y is None):
-                resolved = self._coords_from_element_index(element_index, window_id=window_id)
-                if resolved is not None:
-                    x, y = resolved
+                x, y = self._coords_from_element_index(element_index, window_id=window_id)
 
             target_win = self._resolve_active_silent_window(window_id)
             if target_win is not None:
@@ -1282,78 +1315,29 @@ class DesktopEngine:
     ) -> Dict[str, Any]:
         """Execute a sequence of deterministic UI actions in a single fast burst."""
         if not isinstance(actions, list) or not actions:
-            return {"ok": False, "error": "actions list cannot be empty"}
+            raise ToolUsageError("actions must be a non-empty list of action objects.")
 
         results: List[Dict[str, Any]] = []
         t0 = time.time()
         total = min(12, len(actions))
+        failed: Optional[Dict[str, Any]] = None
         for idx, step in enumerate(actions[:12], start=1):
             self.check_not_stopped()
             if not isinstance(step, dict):
-                continue
+                failed = {"step": idx, "error": "each action must be an object like {\"action\": \"click\", ...}"}
+                break
             act = str(step.get("action") or "").lower().strip()
             wid = str(step.get("window_id") or window_id or "").strip() or None
-
-            if act == "click":
-                r = self.click(
-                    x=float(step["x"]) if step.get("x") is not None else None,
-                    y=float(step["y"]) if step.get("y") is not None else None,
-                    button=str(step.get("button", "left")),
-                    clicks=int(step.get("clicks", 1)),
-                    monitor_index=monitor_index,
-                    window_id=wid,
-                    element_index=int(step["element_index"]) if step.get("element_index") is not None else None,
-                )
-            elif act == "type":
-                r = self.type_text(
-                    text=str(step.get("text", "")),
-                    x=float(step["x"]) if step.get("x") is not None else None,
-                    y=float(step["y"]) if step.get("y") is not None else None,
-                    clear_first=bool(step.get("clear_first", False)),
-                    press_enter=bool(step.get("press_enter", False)),
-                    monitor_index=monitor_index,
-                    window_id=wid,
-                    element_index=int(step["element_index"]) if step.get("element_index") is not None else None,
-                )
-            elif act == "key":
-                r = self.press_key(str(step.get("keys", "")), window_id=wid)
-            elif act == "scroll":
-                r = self.scroll(
-                    direction=str(step.get("direction", "down")),
-                    ticks=int(step.get("ticks", 5)),
-                    x=float(step["x"]) if step.get("x") is not None else None,
-                    y=float(step["y"]) if step.get("y") is not None else None,
-                    monitor_index=monitor_index,
-                    window_id=wid,
-                )
-            elif act == "move":
-                r = self.move(
-                    x=float(step["x"]),
-                    y=float(step["y"]),
-                    monitor_index=monitor_index,
-                    window_id=wid,
-                )
-            elif act == "drag":
-                r = self.drag(
-                    start_x=float(step["start_x"]),
-                    start_y=float(step["start_y"]),
-                    end_x=float(step["end_x"]),
-                    end_y=float(step["end_y"]),
-                    monitor_index=monitor_index,
-                    window_id=wid,
-                )
-            elif act == "open":
-                r = self.open_target(
-                    str(step.get("target", "")),
-                    silent=step.get("silent"),
-                    watch=step.get("watch"),
-                )
-            elif act == "wait":
-                secs = max(0.05, min(8.0, float(step.get("seconds", 0.3))))
-                time.sleep(secs)
-                r = {"ok": True, "action": "wait", "seconds": secs}
-            else:
-                r = {"ok": False, "action": act, "error": f"Unsupported batch action: {act}"}
+            try:
+                r = self._run_batch_step(act, step, monitor_index, wid)
+            except EmergencyStopError:
+                raise
+            except Exception as exc:  # stop at the first failing step and say which one
+                failed = {"step": idx, "action": act, "error": str(exc)}
+                break
+            if not r.get("ok", True):
+                failed = {"step": idx, "action": act, "error": str(r.get("error") or "step failed")}
+                break
 
             results.append({"step": idx, "total": total, **r})
             step_delay = (
@@ -1365,13 +1349,86 @@ class DesktopEngine:
                 time.sleep(step_delay)
 
         elapsed_ms = int(round((time.time() - t0) * 1000))
-        self._emit_hud(f"✓ 已完成 {len(results)} 步后台连招", done=True)
-        return {
-            "ok": True,
+        if failed is None:
+            self._emit_hud(f"✓ 已完成 {len(results)} 步后台连招", done=True)
+        out: Dict[str, Any] = {
+            "ok": failed is None,
             "executed_count": len(results),
             "elapsed_ms": elapsed_ms,
             "results": results,
         }
+        if len(actions) > 12:
+            out["skipped_after_12"] = len(actions) - 12
+        if failed is not None:
+            out["failed"] = failed
+        return out
+
+    def _run_batch_step(
+        self, act: str, step: Dict[str, Any], monitor_index: int, wid: Optional[str]
+    ) -> Dict[str, Any]:
+        if act == "click":
+            r = self.click(
+                x=float(step["x"]) if step.get("x") is not None else None,
+                y=float(step["y"]) if step.get("y") is not None else None,
+                button=str(step.get("button", "left")),
+                clicks=int(step.get("clicks", 1)),
+                monitor_index=monitor_index,
+                window_id=wid,
+                element_index=int(step["element_index"]) if step.get("element_index") is not None else None,
+            )
+        elif act == "type":
+            r = self.type_text(
+                text=str(step.get("text", "")),
+                x=float(step["x"]) if step.get("x") is not None else None,
+                y=float(step["y"]) if step.get("y") is not None else None,
+                clear_first=bool(step.get("clear_first", False)),
+                press_enter=bool(step.get("press_enter", False)),
+                monitor_index=monitor_index,
+                window_id=wid,
+                element_index=int(step["element_index"]) if step.get("element_index") is not None else None,
+            )
+        elif act == "key":
+            r = self.press_key(str(step.get("keys", "")), window_id=wid)
+        elif act == "scroll":
+            r = self.scroll(
+                direction=str(step.get("direction", "down")),
+                ticks=int(step.get("ticks", 5)),
+                x=float(step["x"]) if step.get("x") is not None else None,
+                y=float(step["y"]) if step.get("y") is not None else None,
+                monitor_index=monitor_index,
+                window_id=wid,
+            )
+        elif act == "move":
+            r = self.move(
+                x=float(step["x"]),
+                y=float(step["y"]),
+                monitor_index=monitor_index,
+                window_id=wid,
+            )
+        elif act == "drag":
+            r = self.drag(
+                start_x=float(step["start_x"]),
+                start_y=float(step["start_y"]),
+                end_x=float(step["end_x"]),
+                end_y=float(step["end_y"]),
+                monitor_index=monitor_index,
+                window_id=wid,
+            )
+        elif act == "open":
+            r = self.open_target(
+                str(step.get("target", "")),
+                silent=step.get("silent"),
+                watch=step.get("watch"),
+            )
+        elif act == "wait":
+            secs = max(0.05, min(8.0, float(step.get("seconds", 0.3))))
+            time.sleep(secs)
+            r = {"ok": True, "action": "wait", "seconds": secs}
+        else:
+            raise ToolUsageError(
+                f"Unsupported batch action '{act}'. Use click, type, key, scroll, move, drag, open or wait."
+            )
+        return r
 
     def get_system_diagnostics(self) -> Dict[str, Any]:
         monitors_info: List[Dict[str, Any]] = []
@@ -1384,7 +1441,7 @@ class DesktopEngine:
             gui_error = str(exc)
 
         return {
-            "version": "3.1.0",
+            "version": __version__,
             "platform": sys.platform,
             "os_name": platform.platform(),
             "python_version": platform.python_version(),

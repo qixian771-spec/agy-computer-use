@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "qixian-computer-use",
+  "displayName": "Dynamic Island Computer Use",
+  "description": "Background browser and desktop control for Antigravity: opens pages and apps in their own window without taking your mouse, lists on-screen controls by number, hands logins back to you, and shows progress on the MacBook Dynamic Island.",
+  "version": "4.0.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Silently open https://news.ycombinator.com in the background and summarize the top 5 stories",
+    "Open Bilibili in silent background mode, pause for Dynamic Island QR login if needed, and check trending videos",
+    "List my open desktop windows and inspect a specific app window without moving my mouse"
+  ],
+  "author": {
+    "name": "QIXIAN",
+    "url": "https://github.com/qixian772"
+  },
+  "homepage": "https://github.com/qixian771-spec/agy-computer-use",
+  "repository": "https://github.com/qixian771-spec/agy-computer-use",
+  "license": "MIT",
+  "keywords": [
+    "computer-use",
+    "browser-automation",
+    "macos",
+    "dynamic-island",
+    "desktop",
+    "cdp",
+    "qixian"
+  ]
+}
