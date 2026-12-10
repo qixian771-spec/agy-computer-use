@@ -29,14 +29,14 @@ const PLUGIN_DATA =
 const IS_WIN = process.platform === "win32";
 const IS_MAC = process.platform === "darwin";
 const DEPS_STAMP = ".agy_deps_v4_0_ok"; // bumped: v4 adds the `mcp` SDK
-// Prebuilt HUD binaries are published as GitHub Releases of this repo (see core/updater.py RELEASES_OWNER_REPO).
+// Prebuilt HUD binaries are attached to this repo's GitHub Releases (built by .github/workflows on v* tags).
 const RELEASE_HUD_URLS_ARM64 = [
-  "https://github.com/qixian772/agy-computer-use/releases/latest/download/agy-hud-macos-arm64",
-  "https://github.com/qixian772/agy-computer-use/releases/latest/download/agy-hud-macos-universal",
+  "https://github.com/qixian771-spec/agy-computer-use/releases/latest/download/agy-hud-macos-arm64",
+  "https://github.com/qixian771-spec/agy-computer-use/releases/latest/download/agy-hud-macos-universal",
 ];
 const RELEASE_HUD_URLS_INTEL = [
-  "https://github.com/qixian772/agy-computer-use/releases/latest/download/agy-hud-macos-x86_64",
-  "https://github.com/qixian772/agy-computer-use/releases/latest/download/agy-hud-macos-universal",
+  "https://github.com/qixian771-spec/agy-computer-use/releases/latest/download/agy-hud-macos-x86_64",
+  "https://github.com/qixian771-spec/agy-computer-use/releases/latest/download/agy-hud-macos-universal",
 ];
 
 // Buffer incoming MCP JSON-RPC frames during cold-start bootstrap so nothing is dropped.

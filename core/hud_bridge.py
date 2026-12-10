@@ -346,7 +346,7 @@ class NativeHUDBridge:
         *,
         current_ver: str,
         latest_ver: str,
-        release_url: str = "https://github.com/qixian772/agy-computer-use/releases/latest",
+        release_url: str = "https://github.com/qixian771-spec/agy-computer-use/releases/latest",
         summary: str = "",
         root_dir: str = "",
         py_exe: str = "",

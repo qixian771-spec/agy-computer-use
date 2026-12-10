@@ -73,10 +73,10 @@ fi
 rm -f "$HUD_BIN"
 if [ -x "$SRC_DIR/bin/agy-hud" ] && [ "$SRC_DIR" != "$INSTALL_DIR" ]; then
   cp -f "$SRC_DIR/bin/agy-hud" "$HUD_BIN"
-elif [ "$ARCH" = "arm64" ] && (curl -fsSL --connect-timeout 8 "https://github.com/qixian772/agy-computer-use/releases/latest/download/agy-hud-macos-arm64" -o "$HUD_BIN.tmp" 2>/dev/null || \
-     curl -fsSL --connect-timeout 8 "https://github.com/qixian772/agy-computer-use/releases/latest/download/agy-hud-macos-universal" -o "$HUD_BIN.tmp" 2>/dev/null); then
+elif [ "$ARCH" = "arm64" ] && (curl -fsSL --connect-timeout 8 "https://github.com/qixian771-spec/agy-computer-use/releases/latest/download/agy-hud-macos-arm64" -o "$HUD_BIN.tmp" 2>/dev/null || \
+     curl -fsSL --connect-timeout 8 "https://github.com/qixian771-spec/agy-computer-use/releases/latest/download/agy-hud-macos-universal" -o "$HUD_BIN.tmp" 2>/dev/null); then
   mv -f "$HUD_BIN.tmp" "$HUD_BIN"
-elif curl -fsSL --connect-timeout 8 "https://github.com/qixian772/agy-computer-use/releases/latest/download/agy-hud-macos-universal" -o "$HUD_BIN.tmp" 2>/dev/null; then
+elif curl -fsSL --connect-timeout 8 "https://github.com/qixian771-spec/agy-computer-use/releases/latest/download/agy-hud-macos-universal" -o "$HUD_BIN.tmp" 2>/dev/null; then
   mv -f "$HUD_BIN.tmp" "$HUD_BIN"
 elif command -v swiftc >/dev/null 2>&1 && [ -f "$INSTALL_DIR/native/macos/agy_hud.swift" ]; then
   echo "🔨 正在使用本机 Swift 编译原生 MacBook 灵动岛引擎 ($ARCH)..."

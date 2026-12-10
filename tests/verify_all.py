@@ -806,7 +806,7 @@ def test_auto_update_checker_and_hud() -> None:
                 body = json.dumps(
                     {
                         "tag_name": "v2.1",
-                        "html_url": "https://github.com/qixian772/agy-computer-use/releases/tag/v2.1",
+                        "html_url": "https://github.com/qixian771-spec/agy-computer-use/releases/tag/v2.1",
                         "body": "### 新增自动更新提示与灵动岛一键无感热升级！",
                     }
                 ).encode("utf-8")

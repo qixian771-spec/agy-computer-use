@@ -29,11 +29,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.hud_bridge import HUD
 
-# Source code (plugin.json version + self-upgrade tarball) lives here.
+# Source code (plugin.json version + self-upgrade tarball) and GitHub Releases
+# (prebuilt .pkg installers and Dynamic Island HUD binaries) both live here.
 GITHUB_OWNER_REPO = "qixian771-spec/agy-computer-use"
-# Prebuilt binaries (.pkg installers, Dynamic Island HUD) are published as GitHub
-# Releases here. Change this to GITHUB_OWNER_REPO once releases are published there.
-RELEASES_OWNER_REPO = "qixian772/agy-computer-use"
+RELEASES_OWNER_REPO = GITHUB_OWNER_REPO
 DEFAULT_RELEASE_URL = f"https://github.com/{RELEASES_OWNER_REPO}/releases/latest"
 DEFAULT_API_LATEST_URL = f"https://api.github.com/repos/{RELEASES_OWNER_REPO}/releases/latest"
 DEFAULT_RAW_MANIFEST_URL = f"https://raw.githubusercontent.com/{GITHUB_OWNER_REPO}/main/plugin.json"

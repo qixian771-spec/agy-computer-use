@@ -125,7 +125,7 @@ final class SharedHUDState {
     var permissionSettingURL: String = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 
     var updateLatestVer: String = ""
-    var updateReleaseURL: String = "https://github.com/qixian772/agy-computer-use/releases/latest"
+    var updateReleaseURL: String = "https://github.com/qixian771-spec/agy-computer-use/releases/latest"
     var updateRootDir: String = ""
     var updatePyExe: String = ""
     var updateSnoozedVer: String = ""
@@ -1299,17 +1299,17 @@ final class HUDController: NSObject {
             fi
 
             if command -v agy >/dev/null 2>&1; then
-              agy plugin install https://github.com/qixian772/agy-computer-use && exit 0
+              agy plugin install https://github.com/qixian771-spec/agy-computer-use && exit 0
             fi
 
             INSTALL_DIR="$HOME/.gemini/agy-computer-use"
             TMP_OTA="$(mktemp -d /tmp/agy_ota.XXXXXX)"
             trap 'rm -rf "$TMP_OTA"' EXIT
-            curl -fsSL "https://codeload.github.com/qixian772/agy-computer-use/tar.gz/refs/heads/main" -o "$TMP_OTA/repo.tar.gz"
+            curl -fsSL "https://codeload.github.com/qixian771-spec/agy-computer-use/tar.gz/refs/heads/main" -o "$TMP_OTA/repo.tar.gz"
             mkdir -p "$TMP_OTA/src" "$INSTALL_DIR/bin"
             tar -xzf "$TMP_OTA/repo.tar.gz" -C "$TMP_OTA/src" --strip-components=1
             rsync -a --exclude='bin' --exclude='runtime' --exclude='.venv' "$TMP_OTA/src/" "$INSTALL_DIR/"
-            if curl -fsSL "https://github.com/qixian772/agy-computer-use/releases/latest/download/$HUD_ASSET" -o "$TMP_OTA/hud.new"; then
+            if curl -fsSL "https://github.com/qixian771-spec/agy-computer-use/releases/latest/download/$HUD_ASSET" -o "$TMP_OTA/hud.new"; then
               chmod 755 "$TMP_OTA/hud.new"
               codesign --force --sign - "$TMP_OTA/hud.new" 2>/dev/null || true
               mv -f "$TMP_OTA/hud.new" "$INSTALL_DIR/bin/agy-hud"
