@@ -26,7 +26,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -65,9 +65,10 @@ class UIElementInfo:
     width: int
     height: int
     hwnd: Optional[int] = None
+    state: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out = {
             "index": self.index,
             "role": self.role,
             "name": self.name,
@@ -76,6 +77,8 @@ class UIElementInfo:
             "width": self.width,
             "height": self.height,
         }
+        out.update(self.state)
+        return out
 
 
 # ======================================================================
@@ -1763,6 +1766,11 @@ class WindowManager:
                             norm_y=int(e["y"]),
                             width=int(e["width"]),
                             height=int(e["height"]),
+                            state={
+                                k: e[k]
+                                for k in ("disabled", "checked", "value", "focused")
+                                if k in e
+                            },
                         )
                         for e in dom_elems
                     ]
@@ -1774,6 +1782,23 @@ class WindowManager:
             return self._backend.get_elements(wid, max_items=max_items)
         except Exception:
             return []
+
+    def is_cdp_window(self, window_id: Optional[str]) -> bool:
+        return bool(window_id) and self._get_cdp(str(window_id)) is not None
+
+    def resolve_element(self, window_id: str, index: int) -> Optional[Tuple[float, float]]:
+        """Re-read an element's position at action time (browser windows only).
+
+        Returns None when the window is not a CDP browser window or the element
+        from the last snapshot no longer exists on the page.
+        """
+        cdp = self._get_cdp(str(window_id))
+        if cdp is None:
+            return None
+        try:
+            return cdp.locate_element(int(index))
+        except Exception:
+            return None
 
     def silent_click(
         self, window_id: str, x: float, y: float, button: str = "left", clicks: int = 1

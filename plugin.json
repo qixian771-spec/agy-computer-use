@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "qixian-computer-use",
   "displayName": "Dynamic Island Computer Use",
-  "description": "Silent background browser & desktop automation with a live 60fps MacBook Dynamic Island HUD, dedicated AI cursor, QR/login handoff, and automatic OTA update prompts.",
-  "version": "3.3.0",
+  "description": "Background browser and desktop control for Antigravity: opens pages and apps in their own window without taking your mouse, lists on-screen controls by number, hands logins back to you, and shows progress on the MacBook Dynamic Island.",
+  "version": "4.0.0",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Silently open https://news.ycombinator.com in the background and summarize the top 5 stories",
@@ -14,8 +14,8 @@
     "name": "QIXIAN",
     "url": "https://github.com/qixian772"
   },
-  "homepage": "https://github.com/qixian772/agy-computer-use",
-  "repository": "https://github.com/qixian772/agy-computer-use",
+  "homepage": "https://github.com/qixian771-spec/agy-computer-use",
+  "repository": "https://github.com/qixian771-spec/agy-computer-use",
   "license": "MIT",
   "keywords": [
     "computer-use",

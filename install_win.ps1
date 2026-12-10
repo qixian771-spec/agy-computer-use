@@ -123,7 +123,7 @@ try {
 
 Write-Host ""
 Write-Host "================================================================" -ForegroundColor Green
-Write-Host "  ✅ AGY Computer Use v3.0（GPT 原生无感模式）安装完成！" -ForegroundColor Green
+Write-Host "  ✅ Dynamic Island Computer Use v4 安装完成！" -ForegroundColor Green
 Write-Host "  • 无多余网页后台，平时 100% 自动隐形；" -ForegroundColor White
 Write-Host "  • 重启一次本地 Antigravity，直接在对话框说话即可后台操控！" -ForegroundColor White
 Write-Host "================================================================" -ForegroundColor Green

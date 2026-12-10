@@ -7,7 +7,7 @@ INSTALL_DIR="$HOME/.gemini/agy-computer-use"
 HUD_BIN="$INSTALL_DIR/bin/agy-hud"
 
 echo "================================================================"
-echo "  ⚡ Dynamic Island Computer Use v3.2 — MacBook 灵动岛官方插件版安装/升级"
+echo "  ⚡ Dynamic Island Computer Use v4 — 安装 / 升级"
 echo "================================================================"
 
 # 1. 彻底杀掉旧版底部毛玻璃胶囊进程 & 清理旧版网页操控台残留
@@ -57,7 +57,7 @@ if [ "$ARCH" = "arm64" ]; then
   fi
 fi
 
-# 2. 同步最新 v3.2 核心引擎到 ~/.gemini/agy-computer-use
+# 2. 同步最新核心引擎到 ~/.gemini/agy-computer-use
 if [ "$SRC_DIR" != "$INSTALL_DIR" ]; then
   rsync -a \
     --exclude='.git' \
@@ -69,7 +69,7 @@ if [ "$SRC_DIR" != "$INSTALL_DIR" ]; then
     "$SRC_DIR/" "$INSTALL_DIR/"
 fi
 
-# 3. 安装或本机编译 v3.2 MacBook 灵动岛动画引擎 (原生 Apple Silicon arm64 优先！)
+# 3. 安装或本机编译 MacBook 灵动岛动画引擎 (原生 Apple Silicon arm64 优先！)
 rm -f "$HUD_BIN"
 if [ -x "$SRC_DIR/bin/agy-hud" ] && [ "$SRC_DIR" != "$INSTALL_DIR" ]; then
   cp -f "$SRC_DIR/bin/agy-hud" "$HUD_BIN"
@@ -98,13 +98,13 @@ if [ -x "$INSTALL_DIR/runtime/bin/python3" ]; then
 else
   BASE_PY=""
   for CAND in /opt/homebrew/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /usr/bin/python3 python3 /usr/local/bin/python3; do
-    if "${RUN_ARCH[@]}" "$CAND" -c "import sys, venv; assert sys.version_info >= (3, 9)" >/dev/null 2>&1; then
+    if "${RUN_ARCH[@]}" "$CAND" -c "import sys, venv; assert sys.version_info >= (3, 10)" >/dev/null 2>&1; then
       BASE_PY="$CAND"
       break
     fi
   done
   if [ -z "$BASE_PY" ]; then
-    echo "❌ 未检测到原生 Python 3.9+，请直接双击 Release 中的 AGY-Computer-Use-Mac-AppleSilicon.pkg 安装！"
+    echo "❌ 未检测到原生 Python 3.10+，请直接双击 Release 中的 AGY-Computer-Use-Mac-AppleSilicon.pkg 安装！"
     exit 1
   fi
   [ -x ".venv/bin/python" ] || "${RUN_ARCH[@]}" "$BASE_PY" -m venv .venv
@@ -122,7 +122,7 @@ fi
 
 echo ""
 echo "================================================================"
-echo "  ✅ 已成功切换为 MacBook 灵动岛模式（v3.1，已彻底替代底部毛玻璃胶囊）！"
+echo "  ✅ Dynamic Island Computer Use v4 安装完成！"
 echo "  • 看一眼屏幕正上方刘海：灵动岛正在为你播放弹性律动与登录接管演示；"
 echo "  • 平时 100% 缩回刘海隐形，AI 干活时实时律动播报，遇到扫码/登录自动流光弹出；"
 echo "  • 在本地 Antigravity -> Customizations -> MCP Servers 点一次 Refresh（或重启 AGY）即可！"

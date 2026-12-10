@@ -435,52 +435,129 @@ class CDPSilentSession:
             self.press_key("enter")
         return {"ok": True, "mode": "silent_cdp_insert_text", "typed_length": len(text)}
 
-    def get_interactive_elements(self, max_items: int = 30) -> List[Dict[str, Any]]:
-        js = f"""
-        (() => {{
-          const vw = Math.max(1, window.innerWidth);
-          const vh = Math.max(1, window.innerHeight);
-          const nodes = Array.from(document.querySelectorAll(
-            'input, textarea, button, a[href], select, [role="button"], [role="searchbox"], [contenteditable="true"]'
-          ));
-          const out = [];
-          for (const el of nodes) {{
-            if (out.length >= {int(max_items)}) break;
-            const r = el.getBoundingClientRect();
-            if (r.width < 12 || r.height < 12 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
-            const style = window.getComputedStyle(el);
-            if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0) continue;
-            const label = (
-              el.getAttribute('placeholder') ||
-              el.getAttribute('aria-label') ||
-              el.innerText ||
-              el.value ||
-              el.getAttribute('title') ||
-              ''
-            ).replace(/\\s+/g, ' ').trim().slice(0, 48);
-            const cx = Math.round(((r.left + r.width / 2) / vw) * 1000);
-            const cy = Math.round(((r.top + r.height / 2) / vh) * 1000);
-            if (cx >= 0 && cx <= 1000 && cy >= 0 && cy <= 1000) {{
-              out.push({{
-                index: out.length + 1,
-                role: el.tagName.toLowerCase(),
-                name: label,
-                x: cx,
-                y: cy,
-                width: Math.round(r.width),
-                height: Math.round(r.height)
-              }});
-            }}
-          }}
-          return out;
-        }})()
-        """
+    # ------------------------------------------------------------------
+    # Page-structure targeting
+    # ------------------------------------------------------------------
+    # Every snapshot tags the visible interactive elements with a
+    # ``data-agy-ref`` attribute. An action that names ``element_index``
+    # looks the element up again by that attribute and reads its *current*
+    # position, so a click still lands after the page scrolled or re-laid
+    # out. If the element is gone, the caller gets a clear error instead of
+    # a click on whatever now sits at the old coordinates.
+    _SNAPSHOT_JS = r"""
+    ((maxItems) => {
+      const vw = Math.max(1, window.innerWidth);
+      const vh = Math.max(1, window.innerHeight);
+      for (const old of document.querySelectorAll('[data-agy-ref]')) old.removeAttribute('data-agy-ref');
+      const sel = [
+        'input:not([type="hidden"])', 'textarea', 'select', 'button', 'a[href]', 'summary',
+        '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]', '[role="option"]',
+        '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="combobox"]',
+        '[role="searchbox"]', '[role="textbox"]', '[contenteditable="true"]', '[contenteditable=""]',
+        '[onclick]', '[tabindex]:not([tabindex="-1"])'
+      ].join(',');
+      const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+      const labelOf = (el) => {
+        let t = el.getAttribute('aria-label') || '';
+        if (!t && el.labels && el.labels.length) t = el.labels[0].innerText;
+        if (!t) t = el.getAttribute('placeholder') || '';
+        if (!t && el.tagName === 'SELECT' && el.selectedOptions && el.selectedOptions[0]) t = el.selectedOptions[0].text;
+        if (!t && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') t = el.innerText || '';
+        if (!t) t = el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '';
+        if (!t && el.tagName === 'INPUT' && ['button', 'submit', 'reset'].includes(el.type)) t = el.value;
+        if (!t) { const img = el.querySelector && el.querySelector('img[alt]'); if (img) t = img.getAttribute('alt'); }
+        return clean(t).slice(0, 60);
+      };
+      const roleOf = (el) => {
+        const r = el.getAttribute('role');
+        if (r) return r;
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'a') return 'link';
+        if (tag === 'input') return 'input:' + (el.type || 'text');
+        if (el.isContentEditable) return 'textbox';
+        return tag;
+      };
+      const seen = new Set();
+      const out = [];
+      for (const el of document.querySelectorAll(sel)) {
+        if (out.length >= maxItems) break;
+        if (seen.has(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 6 || r.height < 6) continue;
+        if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
+        const st = window.getComputedStyle(el);
+        if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) continue;
+        const cx = Math.min(vw - 1, Math.max(0, r.left + r.width / 2));
+        const cy = Math.min(vh - 1, Math.max(0, r.top + r.height / 2));
+        const top = document.elementFromPoint(cx, cy);
+        if (top && top !== el && !el.contains(top) && !top.contains(el)) continue;  // covered by an overlay
+        // Skip wrappers whose only job is to hold an already listed control.
+        let p = el.parentElement, nested = false;
+        while (p) { if (seen.has(p)) { nested = true; break; } p = p.parentElement; }
+        if (nested && !labelOf(el)) continue;
+        seen.add(el);
+        const ref = out.length + 1;
+        el.setAttribute('data-agy-ref', String(ref));
+        const item = {
+          index: ref,
+          role: roleOf(el),
+          name: labelOf(el),
+          x: Math.round((cx / vw) * 1000),
+          y: Math.round((cy / vh) * 1000),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+        };
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') item.disabled = true;
+        if (typeof el.checked === 'boolean' && (el.type === 'checkbox' || el.type === 'radio')) item.checked = el.checked;
+        else if (el.getAttribute('aria-checked')) item.checked = el.getAttribute('aria-checked') === 'true';
+        if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && el.type !== 'password' && el.value) item.value = clean(el.value).slice(0, 40);
+        if (document.activeElement === el) item.focused = true;
+        out.push(item);
+      }
+      return out;
+    })(%d)
+    """
+
+    _LOCATE_JS = r"""
+    ((ref) => {
+      const el = document.querySelector('[data-agy-ref="' + ref + '"]');
+      if (!el || !el.isConnected) return null;
+      let r = el.getBoundingClientRect();
+      const vw = Math.max(1, window.innerWidth);
+      const vh = Math.max(1, window.innerHeight);
+      if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) {
+        el.scrollIntoView({block: 'center', inline: 'center'});
+        r = el.getBoundingClientRect();
+      }
+      if (r.width < 1 || r.height < 1) return null;
+      const cx = Math.min(vw - 1, Math.max(0, r.left + r.width / 2));
+      const cy = Math.min(vh - 1, Math.max(0, r.top + r.height / 2));
+      return {x: (cx / vw) * 1000, y: (cy / vh) * 1000};
+    })(%d)
+    """
+
+    def get_interactive_elements(self, max_items: int = 40) -> List[Dict[str, Any]]:
+        """Tag and list visible interactive elements of the current page."""
         try:
-            res = self.call("Runtime.evaluate", {"expression": js, "returnByValue": True})
+            res = self.call(
+                "Runtime.evaluate",
+                {"expression": self._SNAPSHOT_JS % int(max_items), "returnByValue": True},
+            )
             val = (res.get("result") or {}).get("value")
             return val if isinstance(val, list) else []
         except Exception:
             return []
+
+    def locate_element(self, ref: int) -> Optional[Tuple[float, float]]:
+        """Return the *current* normalized centre of a tagged element, or None if it is gone."""
+        res = self.call(
+            "Runtime.evaluate",
+            {"expression": self._LOCATE_JS % int(ref), "returnByValue": True},
+        )
+        val = (res.get("result") or {}).get("value")
+        if isinstance(val, dict) and "x" in val and "y" in val:
+            return float(val["x"]), float(val["y"])
+        return None
 
     def get_window_screen_metrics(self) -> Optional[Dict[str, float]]:
         js = (

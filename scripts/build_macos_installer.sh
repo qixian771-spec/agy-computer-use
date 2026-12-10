@@ -3,6 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
+VERSION="$(python3 -c "import json; print(json.load(open('plugin.json'))['version'])")"
 
 WORK="${RUNNER_TEMP:-/tmp}/macbuild"
 rm -rf "$WORK"
@@ -145,9 +146,9 @@ exit 0
 POST
 chmod 755 "$WORK/scripts/postinstall"
 
-cat > "$WORK/welcome.html" <<'WELCOME'
+cat > "$WORK/welcome.html" <<WELCOME
 <!DOCTYPE html><html><body style="font-family:-apple-system,BlinkMacSystemFont,sans-serif;padding:12px;">
-<h2>⚡ Dynamic Island Computer Use v3.3.0（支持 Intel + Apple 芯片全系列 Mac）</h2>
+<h2>⚡ Dynamic Island Computer Use v${VERSION}（支持 Intel + Apple 芯片全系列 Mac）</h2>
 <p>点击<b>「继续」</b>即可一键安装顶部悬浮灵动岛（Intel Mac 自动适配顶部悬浮灵动岛，刘海屏 Mac 自动融合刘海）：</p>
 <ul>
   <li><b>完美兼容 Intel (x86_64) 与 Apple Silicon (M系列)</b>：平时 100% 隐形（0% CPU），直接集成进本地 Antigravity 对话框；</li>
@@ -169,7 +170,7 @@ build_pkg_variant() {
     --root "$WORK/root" \
     --scripts "$WORK/scripts" \
     --identifier "$IDENT" \
-    --version "3.3.0" \
+    --version "${VERSION}" \
     --install-location "/" \
     "$WORK/comp-$IDENT.pkg"
 
@@ -188,7 +189,7 @@ build_pkg_variant() {
   <choice id="$IDENT" visible="false">
     <pkg-ref id="$IDENT"/>
   </choice>
-  <pkg-ref id="$IDENT" version="3.3.0" onConclusion="none">comp-$IDENT.pkg</pkg-ref>
+  <pkg-ref id="$IDENT" version="${VERSION}" onConclusion="none">comp-$IDENT.pkg</pkg-ref>
 </installer-gui-script>
 DIST
 
@@ -206,7 +207,7 @@ cp -f "$WORK/py_arm64.tar.gz" "$STAGE_DIR/py_arm64.tar.gz"
 cp -f "$WORK/out/agy-hud-macos-universal" "$STAGE_DIR/bin/agy-hud"
 build_pkg_variant \
   "com.qixian.agy-computer-use.pkg" \
-  "Dynamic Island Computer Use v3.3.0 (Intel + Apple 芯片通用版)" \
+  "Dynamic Island Computer Use v${VERSION} (Intel + Apple 芯片通用版)" \
   "x86_64,arm64" \
   "$WORK/out/AGY-Computer-Use-Mac-Installer.pkg"
 
@@ -216,7 +217,7 @@ cp -f "$WORK/py_x86_64.tar.gz" "$STAGE_DIR/py_x86_64.tar.gz"
 cp -f "$WORK/out/agy-hud-macos-x86_64" "$STAGE_DIR/bin/agy-hud"
 build_pkg_variant \
   "com.qixian.agy-computer-use.intel.pkg" \
-  "Dynamic Island Computer Use v3.3.0 (Intel 芯片 Mac 专属版)" \
+  "Dynamic Island Computer Use v${VERSION} (Intel 芯片 Mac 专属版)" \
   "x86_64" \
   "$WORK/out/AGY-Computer-Use-Mac-Intel.pkg"
 
@@ -226,7 +227,7 @@ cp -f "$WORK/py_arm64.tar.gz" "$STAGE_DIR/py_arm64.tar.gz"
 cp -f "$WORK/out/agy-hud-macos-arm64" "$STAGE_DIR/bin/agy-hud"
 build_pkg_variant \
   "com.qixian.agy-computer-use.arm64.pkg" \
-  "Dynamic Island Computer Use v3.3.0 (Apple Silicon M芯片专属版)" \
+  "Dynamic Island Computer Use v${VERSION} (Apple Silicon M芯片专属版)" \
   "arm64" \
   "$WORK/out/AGY-Computer-Use-Mac-AppleSilicon.pkg"
 
@@ -245,4 +246,4 @@ cat "$WORK/verify_univ/Distribution"
 cat "$WORK/verify_univ"/*.pkg/PackageInfo
 
 ls -lh "$WORK/out/"
-echo "✅ v3.3.0 Intel (.pkg) + Universal (.pkg) + Apple Silicon (.pkg) built and verified!"
+echo "✅ v${VERSION} Intel (.pkg) + Universal (.pkg) + Apple Silicon (.pkg) built and verified!"

@@ -28,7 +28,8 @@ const PLUGIN_DATA =
 
 const IS_WIN = process.platform === "win32";
 const IS_MAC = process.platform === "darwin";
-const DEPS_STAMP = ".agy_deps_v3_2_ok";
+const DEPS_STAMP = ".agy_deps_v4_0_ok"; // bumped: v4 adds the `mcp` SDK
+// Prebuilt HUD binaries are published as GitHub Releases of this repo (see core/updater.py RELEASES_OWNER_REPO).
 const RELEASE_HUD_URLS_ARM64 = [
   "https://github.com/qixian772/agy-computer-use/releases/latest/download/agy-hud-macos-arm64",
   "https://github.com/qixian772/agy-computer-use/releases/latest/download/agy-hud-macos-universal",
@@ -94,8 +95,8 @@ function hasRequiredPackages(pyBin) {
     [
       "-c",
       IS_APPLE_SILICON
-        ? "import platform, mss, PIL, pyautogui, pyperclip, requests; assert platform.machine() == 'arm64'"
-        : "import mss, PIL, pyautogui, pyperclip, requests",
+        ? "import platform, mcp, mss, PIL, pyautogui, pyperclip, requests; assert platform.machine() == 'arm64'"
+        : "import mcp, mss, PIL, pyautogui, pyperclip, requests",
     ],
     { stdio: "ignore", timeout: 8000 }
   );
@@ -163,8 +164,8 @@ function findBasePython3() {
       [
         "-c",
         IS_APPLE_SILICON
-          ? "import platform, sys; raise SystemExit(0 if sys.version_info >= (3, 9) and platform.machine() == 'arm64' else 1)"
-          : "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)",
+          ? "import platform, sys; raise SystemExit(0 if sys.version_info >= (3, 10) and platform.machine() == 'arm64' else 1)"
+          : "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)",
       ],
       {
         stdio: "ignore",
@@ -210,7 +211,7 @@ function resolveOrBootstrapPython() {
   const basePy = findBasePython3();
   if (!basePy) {
     logErr(
-      "ERROR: Python 3.9+ was not found on this machine. Please install Python 3 (https://www.python.org/downloads/)."
+      "ERROR: Python 3.10+ was not found on this machine. Please install Python 3 (https://www.python.org/downloads/)."
     );
     process.exit(1);
   }
@@ -268,7 +269,7 @@ function downloadFileFollowRedirects(url, destPath, redirectsLeft = 5) {
     }
     const req = https.get(
       url,
-      { headers: { "User-Agent": "qixian-computer-use/3.2.0" }, timeout: 12000 },
+      { headers: { "User-Agent": "qixian-computer-use/4.0.0" }, timeout: 12000 },
       (res) => {
         if (
           res.statusCode &&
@@ -308,7 +309,7 @@ function downloadFileFollowRedirects(url, destPath, redirectsLeft = 5) {
 async function ensureMacHudBinaryAsync(targetHudBin) {
   if (!IS_MAC) return;
   try {
-    let manifestVer = "3.3.0";
+    let manifestVer = "4.0.0";
     try {
       const m = JSON.parse(
         fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf-8")

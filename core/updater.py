@@ -29,9 +29,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.hud_bridge import HUD
 
-GITHUB_OWNER_REPO = "qixian772/agy-computer-use"
-DEFAULT_RELEASE_URL = f"https://github.com/{GITHUB_OWNER_REPO}/releases/latest"
-DEFAULT_API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_OWNER_REPO}/releases/latest"
+# Source code (plugin.json version + self-upgrade tarball) lives here.
+GITHUB_OWNER_REPO = "qixian771-spec/agy-computer-use"
+# Prebuilt binaries (.pkg installers, Dynamic Island HUD) are published as GitHub
+# Releases here. Change this to GITHUB_OWNER_REPO once releases are published there.
+RELEASES_OWNER_REPO = "qixian772/agy-computer-use"
+DEFAULT_RELEASE_URL = f"https://github.com/{RELEASES_OWNER_REPO}/releases/latest"
+DEFAULT_API_LATEST_URL = f"https://api.github.com/repos/{RELEASES_OWNER_REPO}/releases/latest"
 DEFAULT_RAW_MANIFEST_URL = f"https://raw.githubusercontent.com/{GITHUB_OWNER_REPO}/main/plugin.json"
 DEFAULT_TARBALL_URL = f"https://codeload.github.com/{GITHUB_OWNER_REPO}/tar.gz/refs/heads/main"
 
@@ -157,7 +161,7 @@ def _http_get_json(url: str, timeout: float = 3.5) -> Optional[Dict[str, Any]]:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "qixian-computer-use-updater/3.3.0",
+            "User-Agent": "qixian-computer-use-updater/4.0.0",
             "Accept": "application/vnd.github+json, application/json",
         },
     )
@@ -246,7 +250,7 @@ class AutoUpdater:
                 if is_apple_silicon_mac()
                 else "AGY-Computer-Use-Mac-Intel.pkg"
             )
-            return f"https://github.com/{GITHUB_OWNER_REPO}/releases/latest/download/{pkg}"
+            return f"https://github.com/{RELEASES_OWNER_REPO}/releases/latest/download/{pkg}"
         return DEFAULT_RELEASE_URL
 
     def _fetch_remote_release_info(self, timeout: float = 3.5) -> Dict[str, Any]:
@@ -461,7 +465,7 @@ class AutoUpdater:
 
                 req = urllib.request.Request(
                     tarball_url,
-                    headers={"User-Agent": "qixian-computer-use-updater/3.3.0"},
+                    headers={"User-Agent": "qixian-computer-use-updater/4.0.0"},
                 )
                 with urllib.request.urlopen(req, timeout=20.0) as resp, open(tar_path, "wb") as out_f:
                     shutil.copyfileobj(resp, out_f)
@@ -549,12 +553,12 @@ class AutoUpdater:
                         if is_apple_silicon_mac()
                         else "agy-hud-macos-x86_64"
                     )
-                    hud_url = f"https://github.com/{GITHUB_OWNER_REPO}/releases/latest/download/{hud_asset}"
+                    hud_url = f"https://github.com/{RELEASES_OWNER_REPO}/releases/latest/download/{hud_asset}"
                     tmp_hud = tmp_dir / hud_asset
                     try:
                         req_hud = urllib.request.Request(
                             hud_url,
-                            headers={"User-Agent": "qixian-computer-use-updater/3.3.0"},
+                            headers={"User-Agent": "qixian-computer-use-updater/4.0.0"},
                         )
                         with urllib.request.urlopen(req_hud, timeout=15.0) as resp_h, open(tmp_hud, "wb") as out_h:
                             shutil.copyfileobj(resp_h, out_h)

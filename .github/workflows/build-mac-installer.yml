@@ -26,31 +26,28 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME:-v3.3.0}"
+          VERSION="$(python3 -c "import json; print(json.load(open('plugin.json'))['version'])")"
+          TAG="${GITHUB_REF_NAME:-v$VERSION}"
           if [[ "$TAG" != v* ]]; then
-            TAG="v3.3.0"
+            TAG="v$VERSION"
           fi
-          cat > "$RUNNER_TEMP/release_notes.md" <<'EOF'
-          ### 🏝️ Dynamic Island Computer Use (`qixian-computer-use` v3.3.0) — 新增自动版本更新提示 & 灵动岛一键无感 OTA 热升级！
+          cat > "$RUNNER_TEMP/release_notes.md" <<EOF
+          ### Dynamic Island Computer Use $TAG
 
-          #### ✨ v3.3.0 重磅更新：
-          - 🚀 **智能版本号检测与自动更新提醒**：每次启动非阻塞检测 GitHub 最新版本（支持 `1.1.1` vs `2.1` 等任意段位语义化比对）；一旦发现仓库有新版，**MacBook 顶部灵动岛自动泛起紫青极光弹出更新卡片**，同时在对话框给出温和提醒！
-          - ⚡ **灵动岛「一键无感升级」**：无需重新下载重装！直接在灵动岛点击 **「⚡ 一键无感升级」**（或在聊天框说「帮我升级 computer-use 插件」），自动按你的芯片架构（M 系列纯 `arm64` / Intel 纯 `x86_64`）后台热更新！
+          - **Apple Silicon (M1–M4)**: \`AGY-Computer-Use-Mac-AppleSilicon.pkg\`
+          - **Intel Mac**: \`AGY-Computer-Use-Mac-Intel.pkg\`
+          - **Universal (both)**: \`AGY-Computer-Use-Mac-Installer.pkg\`
 
-          #### 💻 首次安装请按你的 Mac 芯片直接下载对应安装包（双击即装）：
-          1. **Apple M1 / M1 Pro / M2 / M3 / M4 芯片专属包（推荐 M 系列下载）**：**`AGY-Computer-Use-Mac-AppleSilicon.pkg`**（100% 纯原生 `arm64`，零 Intel 字节，绝不触发 Rosetta 弹窗！）
-          2. **Intel 芯片 Mac 专属安装包**：**`AGY-Computer-Use-Mac-Intel.pkg`**（纯 `x86_64`，支持 macOS 11.0+，自动适配屏幕顶部悬浮弹性灵动岛）
-          3. **Intel + M 芯片二合一通用包**：**`AGY-Computer-Use-Mac-Installer.pkg`**
+          Or install as an Antigravity plugin / 或作为 Antigravity 插件安装：
 
-          #### ⚡ 或者直接用官方插件命令一键安装：
-          ```bash
-          agy plugin install https://github.com/qixian772/agy-computer-use
-          ```
+          \`\`\`bash
+          agy plugin install https://github.com/${GITHUB_REPOSITORY}
+          \`\`\`
           EOF
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
-              --title "🏝️ Dynamic Island Computer Use $TAG — Intel (x86_64) & Apple Silicon (arm64) Official Release" \
+              --title "Dynamic Island Computer Use $TAG" \
               --notes-file "$RUNNER_TEMP/release_notes.md"
           fi
 
@@ -64,5 +61,5 @@ jobs:
             --clobber
 
           gh release edit "$TAG" \
-            --title "🏝️ Dynamic Island Computer Use $TAG — Intel (x86_64) & Apple Silicon (arm64) Official Release" \
+            --title "Dynamic Island Computer Use $TAG" \
             --notes-file "$RUNNER_TEMP/release_notes.md"
