@@ -1,0 +1,47 @@
+[package]
+name = "agy-computer-use"
+version = "5.0.0"
+edition = "2021"
+description = "Skydive-class pure Rust millisecond native desktop & 10-way parallel silent browser automation MCP server for Antigravity"
+license = "MIT"
+
+[lib]
+name = "agy_computer_use"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agy-computer-use"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+libc = "0.2"
+anyhow = "1"
+dirs = "5"
+
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["shm"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
