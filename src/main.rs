@@ -78,8 +78,12 @@ fn main() -> Result<()> {
                 }
                 i += 1;
             }
-            let platform = create_platform_backend();
-            installer::run_install(&platform, skip_doctor, custom_config_path)
+            let platform = if skip_doctor {
+                None
+            } else {
+                Some(create_platform_backend())
+            };
+            installer::run_install(platform.as_ref(), skip_doctor, custom_config_path)
         }
         "doctor" => {
             let platform = create_platform_backend();

@@ -17,6 +17,15 @@ const EMBEDDED_SKILL_MD: &str = include_str!("../skills/computer-use/SKILL.md");
 
 pub fn default_install_bin_path() -> Result<PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| anyhow!("Could not determine home directory"))?;
+    if cfg!(target_os = "macos") {
+        return Ok(home
+            .join(".gemini")
+            .join("agy-computer-use")
+            .join("AGYComputerUse.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("agy-computer-use"));
+    }
     let bin_name = if cfg!(target_os = "windows") {
         "agy-computer-use.exe"
     } else {
@@ -27,6 +36,123 @@ pub fn default_install_bin_path() -> Result<PathBuf> {
         .join("agy-computer-use")
         .join("bin")
         .join(bin_name))
+}
+
+#[cfg(target_os = "macos")]
+fn write_macos_bundle_metadata_and_sign(dst_bin: &Path) {
+    // Only apply .app bundle Info.plist + codesign when installing into an *.app/Contents/MacOS/ path.
+    let Some(macos_dir) = dst_bin.parent() else {
+        return;
+    };
+    let Some(contents_dir) = macos_dir.parent() else {
+        return;
+    };
+    let Some(app_dir) = contents_dir.parent() else {
+        return;
+    };
+    let is_app_bundle = app_dir
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("app"))
+        .unwrap_or(false);
+    if !is_app_bundle {
+        return;
+    }
+
+    let plist_path = contents_dir.join("Info.plist");
+    let plist_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>agy-computer-use</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.agy.computer-use</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>AGY Computer Use</string>
+    <key>CFBundleDisplayName</key>
+    <string>AGY Computer Use</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>{VERSION}</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>AGY Computer Use requires Screen Recording to capture windows at millisecond speed.</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>AGY Computer Use requires Accessibility to inspect and control UI elements cleanly.</string>
+</dict>
+</plist>
+"#
+    );
+    let _ = fs::write(&plist_path, plist_xml);
+
+    // Strip quarantine attribute and sign the .app bundle with a stable CFBundleIdentifier so
+    // macOS TCC persists Screen Recording & Accessibility permissions across launches.
+    let _ = std::process::Command::new("xattr")
+        .args(["-cr"])
+        .arg(app_dir)
+        .status();
+
+    let sign_identity = detect_macos_codesign_identity().unwrap_or_else(|| "-".to_string());
+    let _ = std::process::Command::new("codesign")
+        .args([
+            "--force",
+            "--deep",
+            "--sign",
+            &sign_identity,
+            "--identifier",
+            "com.agy.computer-use",
+        ])
+        .arg(app_dir)
+        .status();
+
+    // Maintain compatibility symlink ~/.gemini/agy-computer-use/bin/agy-computer-use -> AGYComputerUse.app
+    if let Some(install_root) = app_dir.parent() {
+        let bin_dir = install_root.join("bin");
+        let _ = fs::create_dir_all(&bin_dir);
+        let compat_link = bin_dir.join("agy-computer-use");
+        let _ = fs::remove_file(&compat_link);
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(
+                "../AGYComputerUse.app/Contents/MacOS/agy-computer-use",
+                &compat_link,
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_codesign_identity() -> Option<String> {
+    let out = std::process::Command::new("security")
+        .args(["find-identity", "-v", "-p", "codesigning"])
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    // Prefer any local AGY or Apple Development certificate over ad-hoc so rebuilds never reset TCC!
+    for preferred in ["AGY Computer Use", "Apple Development", "Developer ID Application"] {
+        for line in stdout.lines() {
+            if line.contains(preferred) {
+                if let Some(start) = line.find('"') {
+                    if let Some(end) = line[start + 1..].find('"') {
+                        return Some(line[start + 1..start + 1 + end].to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn default_mcp_config_paths() -> Result<Vec<PathBuf>> {
@@ -154,6 +280,9 @@ pub fn install_binary(src_exe: &Path, dst_bin: &Path) -> Result<bool> {
             dst_bin.display()
         )
     })?;
+
+    #[cfg(target_os = "macos")]
+    write_macos_bundle_metadata_and_sign(dst_bin);
 
     Ok(true)
 }
@@ -290,13 +419,17 @@ pub fn detect_browser_binary() -> Option<String> {
 }
 
 pub fn run_install(
-    platform: &Arc<dyn PlatformBackend>,
+    platform: Option<&Arc<dyn PlatformBackend>>,
     skip_doctor: bool,
     custom_config_path: Option<PathBuf>,
 ) -> Result<()> {
     let current_exe = std::env::current_exe().context("Failed to locate current executable")?;
     let install_bin = default_install_bin_path()?;
     let copied = install_binary(&current_exe, &install_bin)?;
+    #[cfg(target_os = "macos")]
+    if !copied {
+        write_macos_bundle_metadata_and_sign(&install_bin);
+    }
 
     let entry = build_mcp_server_entry(&install_bin);
     let cfg_paths = if let Some(custom) = custom_config_path {
@@ -329,7 +462,9 @@ pub fn run_install(
     println!("====================================================================");
 
     if !skip_doctor {
-        let _ = run_doctor(platform)?;
+        if let Some(p) = platform {
+            let _ = run_doctor(p)?;
+        }
     }
     Ok(())
 }

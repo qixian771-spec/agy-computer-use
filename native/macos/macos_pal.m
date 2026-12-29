@@ -970,7 +970,7 @@ static BOOL agy_encode_frame_to_jpeg(
 
 - (SCShareableContent *)fetchShareableContentForceRefresh:(BOOL)forceRefresh {
     [_poolLock lock];
-    if (!forceRefresh && _cachedContent != nil && (CFAbsoluteTimeGetCurrent() - _cachedContentTime) < 1.2) {
+    if (!forceRefresh && _cachedContent != nil && (CFAbsoluteTimeGetCurrent() - _cachedContentTime) < 3.0) {
         SCShareableContent *c = _cachedContent;
         [_poolLock unlock];
         return c;
@@ -1338,8 +1338,8 @@ static NSArray<AgyOCRItem *> *agy_run_fast_vision_ocr(
     size_t imgW = CGImageGetWidth(cgImage);
     size_t imgH = CGImageGetHeight(cgImage);
     size_t maxSide = imgW > imgH ? imgW : imgH;
-    if (maxSide > 920) {
-        double s = 920.0 / (double)maxSide;
+    if (maxSide > 1120) {
+        double s = 1120.0 / (double)maxSide;
         size_t dw = (size_t)fmax(32.0, round((double)imgW * s));
         size_t dh = (size_t)fmax(32.0, round((double)imgH * s));
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
@@ -1363,7 +1363,7 @@ static NSArray<AgyOCRItem *> *agy_run_fast_vision_ocr(
     req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
     req.usesLanguageCorrection = NO;
     req.recognitionLanguages = @[@"zh-Hans", @"en-US"];
-    req.minimumTextHeight = 0.015f;
+    req.minimumTextHeight = 0.010f;
 
     VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:ocrImage options:@{}];
     NSError *err = nil;
@@ -1476,7 +1476,8 @@ static NSArray<AgyOCRItem *> *agy_run_fast_vision_ocr(
     if (self) {
         _skipOwners = [NSSet setWithArray:@[
             @"Window Server", @"Dock", @"Control Center", @"Notification Center",
-            @"Spotlight", @"agy-hud", @"agy-native", @"agy-computer-use", @"Wallpaper"
+            @"Spotlight", @"SystemUIServer", @"TextInputMenuAgent", @"CoreServicesUIAgent",
+            @"agy-hud", @"agy-native", @"agy-computer-use", @"AGY Computer Use", @"Wallpaper"
         ]];
         _stateLock = [[NSLock alloc] init];
         _previousFrontPid = 0;
@@ -1491,15 +1492,23 @@ static NSArray<AgyOCRItem *> *agy_run_fast_vision_ocr(
 
     NSArray *list = CFBridgingRelease(rawList);
     pid_t myPid = getpid();
+    pid_t frontPid = [NSWorkspace sharedWorkspace].frontmostApplication.processIdentifier;
     NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
-    BOOL firstSeen = NO;
+    BOOL frontAssigned = NO;
 
     for (NSDictionary *item in list) {
         NSNumber *layerNum = item[(id)kCGWindowLayer];
-        if (!layerNum || layerNum.intValue != 0) continue;
+        if (!layerNum) continue;
+        int layer = layerNum.intValue;
+        // Include normal windows (0) plus app floating/modal/sheet windows (1..19, e.g. DaVinci Resolve, NSOpenPanel).
+        // Exclude Dock (20), Status/MenuBar (24-25), ScreenSaver/Overlays (>=20), and Desktop (<0).
+        if (layer < 0 || layer > 19) continue;
+
+        NSNumber *alphaNum = item[(id)kCGWindowAlpha];
+        if (alphaNum && alphaNum.doubleValue <= 0.01) continue;
 
         NSString *owner = item[(id)kCGWindowOwnerName] ?: @"";
-        if ([_skipOwners containsObject:owner]) continue;
+        if (owner.length == 0 || [_skipOwners containsObject:owner]) continue;
 
         NSNumber *widNum = item[(id)kCGWindowNumber];
         NSNumber *pidNum = item[(id)kCGWindowOwnerPID];
@@ -1513,17 +1522,23 @@ static NSArray<AgyOCRItem *> *agy_run_fast_vision_ocr(
         double y = [bounds[@"Y"] doubleValue];
         double w = [bounds[@"Width"] doubleValue];
         double h = [bounds[@"Height"] doubleValue];
-        if (w < 100.0 || h < 80.0) continue;
+        if (w < 120.0 || h < 60.0) continue;
 
         NSString *title = item[(id)kCGWindowName] ?: @"";
-        BOOL isFg = !firstSeen;
-        firstSeen = YES;
+        if (title.length == 0) {
+            title = (layer > 0) ? [NSString stringWithFormat:@"[Modal] %@", owner] : owner;
+        }
+        BOOL isFg = NO;
+        if (!frontAssigned && frontPid > 0 && pidVal == frontPid) {
+            isFg = YES;
+            frontAssigned = YES;
+        }
 
         [out addObject:@{
             @"window_id": [NSString stringWithFormat:@"%u", widNum.unsignedIntValue],
             @"pid": @(pidVal),
             @"app": owner,
-            @"title": title.length > 0 ? title : owner,
+            @"title": title,
             @"left": @((NSInteger)llround(x)),
             @"top": @((NSInteger)llround(y)),
             @"width": @((NSInteger)llround(w)),
@@ -1531,6 +1546,11 @@ static NSArray<AgyOCRItem *> *agy_run_fast_vision_ocr(
             @"is_foreground": @(isFg),
             @"is_minimized": @NO
         }];
+    }
+    if (!frontAssigned && out.count > 0) {
+        NSMutableDictionary *first = [out[0] mutableCopy];
+        first[@"is_foreground"] = @YES;
+        out[0] = first;
     }
     return out;
 }
@@ -1619,6 +1639,8 @@ static NSArray<AgyOCRItem *> *agy_run_fast_vision_ocr(
 - (BOOL)stealthTypePid:(pid_t)pid windowId:(uint32_t)wid hasXY:(BOOL)hasXY screenX:(double)sx screenY:(double)sy text:(NSString *)text clearFirst:(BOOL)clearFirst pressEnter:(BOOL)pressEnter;
 
 // Foreground desktop HID (kCGHIDEventTap)
+- (BOOL)pasteTextViaClipboard:(NSString *)text toPid:(pid_t)pid useHid:(BOOL)useHid;
+- (BOOL)fgTypeNoLock:(NSString *)text;
 - (BOOL)fgClickX:(double)x y:(double)y button:(NSString *)button clicks:(int32_t)clicks;
 - (BOOL)fgMoveX:(double)x y:(double)y;
 - (BOOL)fgScrollX:(double)x y:(double)y direction:(NSString *)direction ticks:(int32_t)ticks;
@@ -1830,6 +1852,72 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
     return YES;
 }
 
+- (BOOL)pasteTextViaClipboard:(NSString *)text toPid:(pid_t)pid useHid:(BOOL)useHid {
+    if (text.length == 0) return YES;
+    // Atomic NSPasteboard backup -> inject -> Cmd+V -> restore.
+    // 100% immune to Chinese IME interception and Qt/NSOpenPanel dropping CGEvent unicode keycode=0!
+    __block BOOL pasted = NO;
+    [_stealthLock lock];
+    @try {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSMutableArray<NSDictionary<NSPasteboardType, NSData *> *> *savedItems = [NSMutableArray array];
+        for (NSPasteboardItem *item in pb.pasteboardItems) {
+            NSMutableDictionary<NSPasteboardType, NSData *> *rep = [NSMutableDictionary dictionary];
+            for (NSPasteboardType t in item.types) {
+                NSData *d = [item dataForType:t];
+                if (d) rep[t] = d;
+            }
+            if (rep.count > 0) [savedItems addObject:rep];
+        }
+
+        [pb clearContents];
+        BOOL setOk = [pb setString:text forType:NSPasteboardTypeString];
+        NSInteger expectedCount = pb.changeCount;
+
+        if (setOk) {
+            usleep(12000);
+            CGEventRef down = CGEventCreateKeyboardEvent(NULL, 9, true);   // 'v'
+            CGEventRef up = CGEventCreateKeyboardEvent(NULL, 9, false);
+            if (down && up) {
+                CGEventSetFlags(down, kCGEventFlagMaskCommand);
+                CGEventSetFlags(up, kCGEventFlagMaskCommand);
+                if (useHid || pid <= 0) {
+                    CGEventPost(kCGHIDEventTap, down);
+                    usleep(10000);
+                    CGEventPost(kCGHIDEventTap, up);
+                } else {
+                    CGEventPostToPid(pid, down);
+                    usleep(10000);
+                    CGEventPostToPid(pid, up);
+                }
+                pasted = YES;
+            }
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+            // Allow Qt / AppKit / Electron target to read clipboard before restoring user's clipboard
+            usleep(55000);
+        }
+
+        if (pb.changeCount == expectedCount) {
+            [pb clearContents];
+            if (savedItems.count > 0) {
+                NSMutableArray<NSPasteboardItem *> *restoreObjs = [NSMutableArray arrayWithCapacity:savedItems.count];
+                for (NSDictionary<NSPasteboardType, NSData *> *rep in savedItems) {
+                    NSPasteboardItem *newItem = [[NSPasteboardItem alloc] init];
+                    for (NSPasteboardType t in rep) {
+                        [newItem setData:rep[t] forType:t];
+                    }
+                    [restoreObjs addObject:newItem];
+                }
+                [pb writeObjects:restoreObjs];
+            }
+        }
+    } @finally {
+        [_stealthLock unlock];
+    }
+    return pasted;
+}
+
 - (void)withMicroStealthFocusPid:(pid_t)pid windowId:(uint32_t)wid body:(dispatch_block_t)body {
     [_stealthLock lock];
     @try {
@@ -1848,12 +1936,13 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
                 if (wid > 0) {
                     [[AgyAXSemanticEngine shared] raiseWindowForPid:pid windowId:wid];
                 }
-                usleep(28000);
+                // 55ms settle ensures Qt (WeChat / DaVinci Resolve) & Electron finish becoming key window
+                usleep(55000);
             }
         }
 
         if (body) body();
-        usleep(18000);
+        usleep(22000);
 
         if (hasPrevCursor) {
             CGWarpMouseCursorPosition(prevCursor);
@@ -1916,6 +2005,7 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
 }
 
 - (BOOL)stealthTypePid:(pid_t)pid windowId:(uint32_t)wid hasXY:(BOOL)hasXY screenX:(double)sx screenY:(double)sy text:(NSString *)text clearFirst:(BOOL)clearFirst pressEnter:(BOOL)pressEnter {
+    // Note: use inline clipboard save/restore inside withMicroStealthFocusPid (avoid recursive _stealthLock!)
     [self withMicroStealthFocusPid:pid windowId:wid body:^{
         if (hasXY) {
             CGPoint pt = CGPointMake(sx, sy);
@@ -1925,22 +2015,22 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
                 CGEventPost(kCGHIDEventTap, d);
                 usleep(10000);
                 CGEventPost(kCGHIDEventTap, u);
-                usleep(18000);
+                usleep(25000);
             }
             if (d) CFRelease(d);
             if (u) CFRelease(u);
         }
         if (clearFirst) {
             [self fgKey:@"cmd+a"];
-            usleep(12000);
+            usleep(15000);
             [self fgKey:@"backspace"];
-            usleep(12000);
+            usleep(15000);
         }
         if (text.length > 0) {
-            [self fgType:text clearFirst:NO pressEnter:NO];
+            [self fgTypeNoLock:text];
         }
         if (pressEnter) {
-            usleep(15000);
+            usleep(20000);
             [self fgKey:@"enter"];
         }
     }];
@@ -2057,34 +2147,59 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
     return YES;
 }
 
+- (BOOL)fgTypeNoLock:(NSString *)text {
+    if (text.length == 0) return YES;
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    NSMutableArray<NSDictionary<NSPasteboardType, NSData *> *> *savedItems = [NSMutableArray array];
+    for (NSPasteboardItem *item in pb.pasteboardItems) {
+        NSMutableDictionary<NSPasteboardType, NSData *> *rep = [NSMutableDictionary dictionary];
+        for (NSPasteboardType t in item.types) {
+            NSData *d = [item dataForType:t];
+            if (d) rep[t] = d;
+        }
+        if (rep.count > 0) [savedItems addObject:rep];
+    }
+
+    [pb clearContents];
+    BOOL setOk = [pb setString:text forType:NSPasteboardTypeString];
+    NSInteger expectedCount = pb.changeCount;
+    BOOL ok = NO;
+    if (setOk) {
+        usleep(12000);
+        ok = [self fgKey:@"cmd+v"];
+        usleep(55000);
+    }
+
+    if (pb.changeCount == expectedCount) {
+        [pb clearContents];
+        if (savedItems.count > 0) {
+            NSMutableArray<NSPasteboardItem *> *restoreObjs = [NSMutableArray arrayWithCapacity:savedItems.count];
+            for (NSDictionary<NSPasteboardType, NSData *> *rep in savedItems) {
+                NSPasteboardItem *newItem = [[NSPasteboardItem alloc] init];
+                for (NSPasteboardType t in rep) {
+                    [newItem setData:rep[t] forType:t];
+                }
+                [restoreObjs addObject:newItem];
+            }
+            [pb writeObjects:restoreObjs];
+        }
+    }
+    return ok;
+}
+
 - (BOOL)fgType:(NSString *)text clearFirst:(BOOL)clearFirst pressEnter:(BOOL)pressEnter {
     if (clearFirst) {
         [self fgKey:@"cmd+a"];
-        usleep(10000);
+        usleep(15000);
         [self fgKey:@"backspace"];
-        usleep(10000);
+        usleep(15000);
     }
     if (text.length > 0) {
-        NSUInteger len = text.length;
-        const NSUInteger chunkSize = 16;
-        UniChar buf[16];
-        for (NSUInteger idx = 0; idx < len; idx += chunkSize) {
-            NSUInteger cnt = MIN(chunkSize, len - idx);
-            [text getCharacters:buf range:NSMakeRange(idx, cnt)];
-            CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
-            CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
-            if (down && up) {
-                CGEventKeyboardSetUnicodeString(down, cnt, buf);
-                CGEventKeyboardSetUnicodeString(up, cnt, buf);
-                CGEventPost(kCGHIDEventTap, down);
-                CGEventPost(kCGHIDEventTap, up);
-            }
-            if (down) CFRelease(down);
-            if (up) CFRelease(up);
-        }
+        // Atomic clipboard paste completely bypasses Chinese IME mangling and Qt/NSOpenPanel unicode drops!
+        [self pasteTextViaClipboard:text toPid:0 useHid:YES];
     }
     if (pressEnter) {
-        usleep(12000);
+        usleep(18000);
         [self fgKey:@"enter"];
     }
     return YES;
@@ -2309,17 +2424,19 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
     [self enableEnhancedAXIfNeededForPid:pid appElement:appEl];
 
     NSMutableArray *candidates = [NSMutableArray array];
-    id wins = [self axAttr:appEl attr:kAXWindowsAttribute];
-    if ([wins isKindOfClass:[NSArray class]]) {
-        [candidates addObjectsFromArray:(NSArray *)wins];
-    }
+    // 1. Focused window & focused UI element's enclosing window/sheet (highest priority for NSOpenPanel/modals!)
     id focused = [self axAttr:appEl attr:kAXFocusedWindowAttribute];
-    if (focused) {
-        BOOL dup = NO;
-        for (id c in candidates) {
-            if (CFEqual((__bridge CFTypeRef)c, (__bridge CFTypeRef)focused)) { dup = YES; break; }
+    if (focused) [candidates addObject:focused];
+    id focusedEl = [self axAttr:appEl attr:kAXFocusedUIElementAttribute];
+    if (focusedEl) {
+        id fWin = [self axAttr:(__bridge AXUIElementRef)focusedEl attr:kAXWindowAttribute];
+        if (fWin) {
+            BOOL dup = NO;
+            for (id c in candidates) {
+                if (CFEqual((__bridge CFTypeRef)c, (__bridge CFTypeRef)fWin)) { dup = YES; break; }
+            }
+            if (!dup) [candidates insertObject:fWin atIndex:0];
         }
-        if (!dup) [candidates insertObject:focused atIndex:0];
     }
     id mainW = [self axAttr:appEl attr:kAXMainWindowAttribute];
     if (mainW) {
@@ -2327,7 +2444,31 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
         for (id c in candidates) {
             if (CFEqual((__bridge CFTypeRef)c, (__bridge CFTypeRef)mainW)) { dup = YES; break; }
         }
-        if (!dup) [candidates insertObject:mainW atIndex:0];
+        if (!dup) [candidates addObject:mainW];
+    }
+    id wins = [self axAttr:appEl attr:kAXWindowsAttribute];
+    if ([wins isKindOfClass:[NSArray class]]) {
+        for (id w in (NSArray *)wins) {
+            BOOL dup = NO;
+            for (id c in candidates) {
+                if (CFEqual((__bridge CFTypeRef)c, (__bridge CFTypeRef)w)) { dup = YES; break; }
+            }
+            if (!dup) [candidates addObject:w];
+        }
+    }
+    // 2. Also collect attached macOS modal sheets (NSOpenPanel / NSSavePanel / Alerts)!
+    NSArray *baseList = [candidates copy];
+    for (id w in baseList) {
+        id sheets = [self axAttr:(__bridge AXUIElementRef)w attr:CFSTR("AXSheets")];
+        if ([sheets isKindOfClass:[NSArray class]]) {
+            for (id sh in (NSArray *)sheets) {
+                BOOL dup = NO;
+                for (id c in candidates) {
+                    if (CFEqual((__bridge CFTypeRef)c, (__bridge CFTypeRef)sh)) { dup = YES; break; }
+                }
+                if (!dup) [candidates insertObject:sh atIndex:0];
+            }
+        }
     }
     CFRelease(appEl);
 
@@ -2553,7 +2694,8 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
         }
     }
 
-    // Automatic Vision OCR Revision 2 fallback when meaningful AX elements <= 5 (WeChat / Qt / Canvas)
+    // Automatic Vision OCR Revision 2 fallback when meaningful AX elements <= 8 (WeChat / DaVinci / Qt / Canvas)
+    // Ignore standard macOS traffic-light / window-chrome controls when counting meaningful content elements.
     BOOL usedOCR = NO;
     BOOL ocrCached = NO;
     NSInteger meaningfulAXCount = 0;
@@ -2561,12 +2703,14 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
         if (r.name.length > 0 &&
             ![r.name isEqualToString:@"CloseButton"] &&
             ![r.name isEqualToString:@"MinimizeButton"] &&
-            ![r.name isEqualToString:@"FullScreenButton"]) {
+            ![r.name isEqualToString:@"FullScreenButton"] &&
+            ![r.name isEqualToString:@"窗口共享"] &&
+            ![r.name containsString:@"缩放窗口"]) {
             meaningfulAXCount++;
         }
     }
 
-    if (ocrFallback && meaningfulAXCount <= 5 && windowId > 0) {
+    if (ocrFallback && meaningfulAXCount <= 8 && windowId > 0) {
         AgyFramePacket *pkt = [[AgySCKMultiStreamPool shared] grabFrameForWindowId:windowId monitor:1 outSource:nil];
         if (pkt && pkt.cgImage) {
             frameHash = pkt.frameHash ?: @"";
@@ -2827,8 +2971,8 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
                     [input postKeyToPid:pid keys:@"cmd+a"];
                     [input postKeyToPid:pid keys:@"backspace"];
                 }
-                [input postUnicodeToPid:pid text:txt];
-                methodUsed = @"cgevent_pid_type";
+                [input pasteTextViaClipboard:txt toPid:pid useHid:NO];
+                methodUsed = @"cgevent_pid_paste";
             }
         }
         if (pressEnter) {
@@ -4971,7 +5115,7 @@ bool agy_silent_type(
             [input postKeyToPid:(pid_t)pid keys:@"backspace"];
         }
         if (txt.length > 0) {
-            [input postUnicodeToPid:(pid_t)pid text:txt];
+            [input pasteTextViaClipboard:txt toPid:(pid_t)pid useHid:NO];
         }
         if (press_enter) {
             usleep(12000);

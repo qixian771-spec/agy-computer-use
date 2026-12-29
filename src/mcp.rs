@@ -725,6 +725,21 @@ fn auth_gate_hint(gate: Option<&Value>, strong: bool) -> String {
     }
 }
 
+fn window_change_warning(res: &Value) -> String {
+    if !vbool(res, "window_changed") {
+        return String::new();
+    }
+    if let Some(aw) = res.get("active_window").and_then(Value::as_object) {
+        let wid = aw.get("window_id").and_then(Value::as_str).unwrap_or("");
+        let app = aw.get("app").and_then(Value::as_str).unwrap_or("");
+        let title = aw.get("title").and_then(Value::as_str).unwrap_or("");
+        return format!(
+            "\n[ACTIVE WINDOW CHANGED -> #{wid} [{app}] '{title}' — call `computer_snapshot` to refresh controls before clicking old coordinates!]"
+        );
+    }
+    "\n[ACTIVE WINDOW CHANGED — call `computer_snapshot` before reusing old coordinates!]".into()
+}
+
 /// Render a snapshot (SnapshotResult-shaped JSON) into a compact zero-image text block.
 pub fn snapshot_blocks(snap: &Value, max_items: usize) -> Vec<Value> {
     if !vbool(snap, "ok") {
@@ -1690,8 +1705,9 @@ async fn dispatch(
             } else {
                 format!(" via {method}")
             };
+            let win_warn = window_change_warning(&res);
             blocks.push(text_block(format!(
-                "{tag} ({}, {}){via} [{} x{}] in {}ms",
+                "{tag} ({}, {}){via} [{} x{}] in {}ms{win_warn}",
                 fmt_num(&res, "x"),
                 fmt_num(&res, "y"),
                 vstr(&res, "button"),
@@ -1757,8 +1773,9 @@ async fn dispatch(
             } else {
                 "Typed"
             };
+            let win_warn = window_change_warning(&res);
             blocks.push(text_block(format!(
-                "{tag} {} chars (enter={}) in {}ms",
+                "{tag} {} chars (enter={}) in {}ms{win_warn}",
                 fmt_num(&res, "typed_length"),
                 vbool(&res, "press_enter"),
                 fmt_num(&res, "elapsed_ms")
@@ -1799,8 +1816,9 @@ async fn dispatch(
             let res = engine
                 .press_key(&keys, wid, sid, args.bool_or("stealth_focus", false))
                 .await?;
+            let win_warn = window_change_warning(&res);
             blocks.push(text_block(format!(
-                "Pressed key: {} (silent={})",
+                "Pressed key: {} (silent={}){win_warn}",
                 vstr(&res, "keys"),
                 vbool(&res, "silent")
             )));

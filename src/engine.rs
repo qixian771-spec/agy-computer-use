@@ -794,6 +794,17 @@ impl DesktopEngine {
         }))
     }
 
+    async fn frontmost_native_window(&self) -> Option<WindowInfo> {
+        let wins = self
+            .run_blocking(|p| p.list_windows())
+            .await
+            .unwrap_or_default();
+        wins.iter()
+            .find(|w| w.is_foreground)
+            .cloned()
+            .or_else(|| wins.into_iter().next())
+    }
+
     pub async fn close_all_parallel_sessions(&self) -> Result<Value> {
         let sids: Vec<String> = self
             .sessions
@@ -806,10 +817,37 @@ impl DesktopEngine {
                 closed.push(r);
             }
         }
+        // If no CDP tabs remain open, cleanly terminate our spawned silent-browser-profile process
+        // so zero stray silent browser windows linger on the user's desktop.
+        let no_cdp_left = self
+            .cdp_sessions
+            .read()
+            .map(|m| m.is_empty())
+            .unwrap_or(true);
+        let mut browser_stopped = false;
+        if no_cdp_left {
+            let pid = self.cdp_browser_pid.swap(0, Ordering::SeqCst);
+            if pid > 0 {
+                #[cfg(unix)]
+                {
+                    unsafe {
+                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                    }
+                    browser_stopped = true;
+                }
+            }
+            if let Ok(mut p) = self.cdp_port.write() {
+                *p = None;
+            }
+            if let Ok(mut hw) = self.cdp_host_wid.write() {
+                *hw = None;
+            }
+        }
         Ok(json!({
             "ok": true,
             "closed_count": closed.len(),
             "closed": closed,
+            "browser_stopped": browser_stopped,
         }))
     }
 
@@ -2439,12 +2477,20 @@ impl DesktopEngine {
             ));
         }
 
-        // 4. Foreground desktop click
+        // 4. Foreground desktop click (with before/after frontmost window change tracking!)
         let _fg = self.fg_lock.lock().await;
+        let prev_fg = self.frontmost_native_window().await;
         let (sx, sy) = self.norm_to_screen(nx as f64, ny as f64, monitor_index).await;
         let btn_owned = btn.to_string();
         self.run_blocking(move |p| p.fg_click(sx, sy, &btn_owned, num_clicks))
             .await??;
+        tokio::time::sleep(Duration::from_millis(55)).await;
+        let after_fg = self.frontmost_native_window().await;
+        let window_changed = match (&prev_fg, &after_fg) {
+            (Some(a), Some(b)) => a.window_id != b.window_id || a.title != b.title,
+            (None, Some(_)) => true,
+            _ => false,
+        };
         inner.last_marker = Some((nx, ny, format!("{btn}x{num_clicks}"), now_unix_secs()));
         let elapsed = round1(t0.elapsed().as_secs_f64() * 1000.0);
         self.record_history(
@@ -2462,6 +2508,12 @@ impl DesktopEngine {
             "screen_x": sx as i32,
             "screen_y": sy as i32,
             "elapsed_ms": elapsed,
+            "window_changed": window_changed,
+            "active_window": after_fg.map(|w| json!({
+                "window_id": w.window_id,
+                "app": w.app,
+                "title": w.title,
+            })),
         }))
     }
 
@@ -2657,6 +2709,7 @@ impl DesktopEngine {
 
         // 3. Foreground desktop typing (never re-locks `sess.inner`!)
         let _fg = self.fg_lock.lock().await;
+        let prev_fg = self.frontmost_native_window().await;
         if let (Some(px), Some(py)) = (x, y) {
             let (sx, sy) = self.norm_to_screen(px, py, monitor_index).await;
             self.run_blocking(move |p| p.fg_click(sx, sy, "left", 1))
@@ -2666,6 +2719,17 @@ impl DesktopEngine {
         let text_owned = text.to_string();
         self.run_blocking(move |p| p.fg_type(&text_owned, clear_first, press_enter))
             .await??;
+        let after_fg = if press_enter {
+            tokio::time::sleep(Duration::from_millis(55)).await;
+            self.frontmost_native_window().await
+        } else {
+            prev_fg.clone()
+        };
+        let window_changed = match (&prev_fg, &after_fg) {
+            (Some(a), Some(b)) => a.window_id != b.window_id || a.title != b.title,
+            (None, Some(_)) => true,
+            _ => false,
+        };
         let elapsed = round1(t0.elapsed().as_secs_f64() * 1000.0);
         Ok(json!({
             "ok": true,
@@ -2674,6 +2738,12 @@ impl DesktopEngine {
             "typed_length": text.chars().count(),
             "press_enter": press_enter,
             "elapsed_ms": elapsed,
+            "window_changed": window_changed,
+            "active_window": after_fg.map(|w| json!({
+                "window_id": w.window_id,
+                "app": w.app,
+                "title": w.title,
+            })),
         }))
     }
 
@@ -2738,14 +2808,28 @@ impl DesktopEngine {
         }
 
         let _fg = self.fg_lock.lock().await;
+        let prev_fg = self.frontmost_native_window().await;
         let keys_owned = keys.to_string();
         let res = self.run_blocking(move |p| p.fg_key(&keys_owned)).await??;
+        tokio::time::sleep(Duration::from_millis(55)).await;
+        let after_fg = self.frontmost_native_window().await;
+        let window_changed = match (&prev_fg, &after_fg) {
+            (Some(a), Some(b)) => a.window_id != b.window_id || a.title != b.title,
+            (None, Some(_)) => true,
+            _ => false,
+        };
         let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
         Ok(json!({
             "ok": ok,
             "action": "key",
             "silent": false,
             "keys": keys,
+            "window_changed": window_changed,
+            "active_window": after_fg.map(|w| json!({
+                "window_id": w.window_id,
+                "app": w.app,
+                "title": w.title,
+            })),
         }))
     }
 

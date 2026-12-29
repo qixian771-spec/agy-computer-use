@@ -585,6 +585,21 @@ fn process_alive(pid: i32) -> bool {
 }
 
 fn resolve_hud_executable() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = dirs::home_dir() {
+            let bundled = home
+                .join(".gemini")
+                .join("agy-computer-use")
+                .join("AGYComputerUse.app")
+                .join("Contents")
+                .join("MacOS")
+                .join("agy-computer-use");
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
+    }
     let exe = std::env::current_exe().ok()?;
     // Guard against re-executing a `cargo test` harness inside target/.../deps/.
     let in_deps = exe

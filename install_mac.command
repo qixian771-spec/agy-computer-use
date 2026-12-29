@@ -4,7 +4,8 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_DIR="$HOME/.gemini/agy-computer-use"
-INSTALLED_BIN="$INSTALL_DIR/bin/agy-computer-use"
+APP_BUNDLE="$INSTALL_DIR/AGYComputerUse.app"
+INSTALLED_BIN="$APP_BUNDLE/Contents/MacOS/agy-computer-use"
 
 echo "======================================================================"
 echo "  ⚡ AGY Computer Use v5.0 — 纯 Rust 单二进制毫秒内核一键构建安装"
@@ -36,27 +37,32 @@ if [ ! -x "$BUILD_BIN" ]; then
   exit 1
 fi
 
-# 清除隔离属性并执行本地 Ad-Hoc 签名，保证 macOS 权限授权稳定
-xattr -cr "$BUILD_BIN" 2>/dev/null || true
-codesign --force --sign - "$BUILD_BIN" 2>/dev/null || true
-
-# 4. 运行纯 Rust 内置安装器（部署单二进制 + 全局 Skill + MCP 配置，零 Python）
-echo "📦 正在安装单二进制并配置 Antigravity MCP 与全局 Skill..."
-"$BUILD_BIN" install "$@"
+# 4. 运行纯 Rust 内置安装器（打包 AGYComputerUse.app + 固定 Bundle ID 签名 + MCP 配置 + Skill）
+# 传 --skip-doctor 避免未签名构建目录触发多余权限弹窗；统一仅从已签名的 AGYComputerUse.app 启动！
+echo "📦 正在打包 AGYComputerUse.app 并配置 Antigravity MCP 与全局 Skill..."
+"$BUILD_BIN" install --skip-doctor
 
 if [ -x "$INSTALLED_BIN" ]; then
-  xattr -cr "$INSTALLED_BIN" 2>/dev/null || true
-  codesign --force --sign - "$INSTALLED_BIN" 2>/dev/null || true
+  # 如未显式传入 --skip-doctor，仅从单一签名 App Bundle 执行一次体检
+  SKIP_DOC=0
+  for arg in "$@"; do
+    if [ "$arg" = "--skip-doctor" ]; then
+      SKIP_DOC=1
+    fi
+  done
+  if [ "$SKIP_DOC" -eq 0 ]; then
+    "$INSTALLED_BIN" doctor || true
+  fi
   # 5. 启动内置 MacBook 灵动岛演示
   nohup "$INSTALLED_BIN" hud --demo >/dev/null 2>&1 </dev/null &
 fi
 
 echo ""
 echo "======================================================================"
-echo "  ✅ AGY Computer Use v5.0 (纯 Rust 单二进制 + 10路并行) 已安装完成！"
-echo "  • 单一可执行文件: $INSTALLED_BIN（ZERO Python / ZERO Swift）"
+echo "  ✅ AGY Computer Use v5.0 (纯 Rust 单二进制 + App Bundle) 已安装完成！"
+echo "  • App Bundle : $APP_BUNDLE (Bundle ID: com.agy.computer-use)"
 echo "  • 进程内 ScreenCaptureKit 热抓帧 <5ms + 0.2ms 变化门控跳过"
-echo "  • 原生 AXUIElement + Apple Neural Engine Vision OCR 混合直控"
-echo "  • Tokio 16路并发 MCP + 10路并行泳道 + 0.0% 待机 CPU 灵动岛"
+echo "  • 原生 AXUIElement + Apple Vision OCR + 防输入法干扰原子粘贴"
+echo "  • 支持 DaVinci Resolve / 微信 / 系统弹窗枚举 + 焦点切换防卡死告警"
 echo "  • 请在 Antigravity -> MCP Servers 点一次 Refresh（或重开会话）激活！"
 echo "======================================================================"

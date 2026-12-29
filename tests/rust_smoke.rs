@@ -156,8 +156,9 @@ fn end_to_end_mcp_stdio_and_10_way_concurrent_burst() {
         .and_then(|w| w["window_id"].as_str())
         .map(str::to_string);
 
-    // 5. computer_screenshot (validate JPEG SOI/EOI markers when Screen Recording is available)
-    if sc_access {
+    // 5. computer_screenshot (opt-in via AGY_LIVE_SCREEN_TEST=1 so unsigned debug test binaries
+    // never trigger macOS 15+/27 ScreenCaptureKit consent popups during routine `cargo test`)
+    if sc_access && std::env::var("AGY_LIVE_SCREEN_TEST").as_deref() == Ok("1") {
         let mut sc_args = json!({"draw_grid": true});
         if let Some(ref wid) = first_wid {
             sc_args["window_id"] = json!(wid);
