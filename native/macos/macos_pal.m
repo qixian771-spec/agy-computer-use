@@ -1905,27 +1905,40 @@ static void agy_mouse_types_for_button(NSString *button, CGEventType *outDown, C
     return YES;
 }
 
+static BOOL agy_post_key_clean(CGKeyCode kc, CGEventFlags flags, pid_t pid, BOOL useHid) {
+    // Use a private event source so we NEVER inherit sticky HID modifier flags (e.g. Command)
+    // from prior shortcuts like Cmd+V / Cmd+B, and ALWAYS explicitly set flags (even when 0!).
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    CGEventRef down = CGEventCreateKeyboardEvent(src, kc, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(src, kc, false);
+    if (!down || !up) {
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        if (src) CFRelease(src);
+        return NO;
+    }
+    CGEventSetFlags(down, flags);
+    CGEventSetFlags(up, 0);
+    if (useHid || pid <= 0) {
+        CGEventPost(kCGHIDEventTap, down);
+        usleep(10000);
+        CGEventPost(kCGHIDEventTap, up);
+    } else {
+        CGEventPostToPid(pid, down);
+        usleep(10000);
+        CGEventPostToPid(pid, up);
+    }
+    CFRelease(down);
+    CFRelease(up);
+    if (src) CFRelease(src);
+    return YES;
+}
+
 - (BOOL)postKeyToPid:(pid_t)pid keys:(NSString *)keys {
     CGKeyCode kc = 36;
     CGEventFlags flags = 0;
     [self parseKeySpec:keys outKeyCode:&kc outFlags:&flags];
-    CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
-    CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
-    if (!down || !up) {
-        if (down) CFRelease(down);
-        if (up) CFRelease(up);
-        return NO;
-    }
-    if (flags != 0) {
-        CGEventSetFlags(down, flags);
-        CGEventSetFlags(up, flags);
-    }
-    CGEventPostToPid(pid, down);
-    usleep(8000);
-    CGEventPostToPid(pid, up);
-    CFRelease(down);
-    CFRelease(up);
-    return YES;
+    return agy_post_key_clean(kc, flags, pid, NO);
 }
 
 - (BOOL)postUnicodeToPid:(pid_t)pid text:(NSString *)text {
@@ -2020,24 +2033,7 @@ static void agy_sync_pasteboard_restore_utf8(NSData *savedUtf8, BOOL hadSaved, N
         BOOL setOk = agy_sync_pasteboard_set_utf8(text, &savedUtf8, &hadSaved);
         if (setOk) {
             usleep(12000);
-            CGEventRef down = CGEventCreateKeyboardEvent(NULL, 9, true);   // 'v'
-            CGEventRef up = CGEventCreateKeyboardEvent(NULL, 9, false);
-            if (down && up) {
-                CGEventSetFlags(down, kCGEventFlagMaskCommand);
-                CGEventSetFlags(up, kCGEventFlagMaskCommand);
-                if (useHid || pid <= 0) {
-                    CGEventPost(kCGHIDEventTap, down);
-                    usleep(10000);
-                    CGEventPost(kCGHIDEventTap, up);
-                } else {
-                    CGEventPostToPid(pid, down);
-                    usleep(10000);
-                    CGEventPostToPid(pid, up);
-                }
-                pasted = YES;
-            }
-            if (down) CFRelease(down);
-            if (up) CFRelease(up);
+            pasted = agy_post_key_clean(9, kCGEventFlagMaskCommand, pid, useHid); // Cmd+V
             // Allow Qt / AppKit / Electron target to read clipboard before restoring user's clipboard
             usleep(95000);
             agy_sync_pasteboard_restore_utf8(savedUtf8, hadSaved, text);
@@ -2126,19 +2122,7 @@ static void agy_sync_pasteboard_restore_utf8(NSData *savedUtf8, BOOL hadSaved, N
     [self parseKeySpec:keys outKeyCode:&kc outFlags:&flags];
 
     return [self withMicroStealthFocusPid:pid windowId:wid body:^{
-        CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
-        CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
-        if (down && up) {
-            if (flags != 0) {
-                CGEventSetFlags(down, flags);
-                CGEventSetFlags(up, flags);
-            }
-            CGEventPost(kCGHIDEventTap, down);
-            usleep(10000);
-            CGEventPost(kCGHIDEventTap, up);
-        }
-        if (down) CFRelease(down);
-        if (up) CFRelease(up);
+        agy_post_key_clean(kc, flags, 0, YES);
     }];
 }
 
@@ -2265,23 +2249,7 @@ static void agy_sync_pasteboard_restore_utf8(NSData *savedUtf8, BOOL hadSaved, N
     CGKeyCode kc = 36;
     CGEventFlags flags = 0;
     [self parseKeySpec:keys outKeyCode:&kc outFlags:&flags];
-    CGEventRef down = CGEventCreateKeyboardEvent(NULL, kc, true);
-    CGEventRef up = CGEventCreateKeyboardEvent(NULL, kc, false);
-    if (!down || !up) {
-        if (down) CFRelease(down);
-        if (up) CFRelease(up);
-        return NO;
-    }
-    if (flags != 0) {
-        CGEventSetFlags(down, flags);
-        CGEventSetFlags(up, flags);
-    }
-    CGEventPost(kCGHIDEventTap, down);
-    usleep(8000);
-    CGEventPost(kCGHIDEventTap, up);
-    CFRelease(down);
-    CFRelease(up);
-    return YES;
+    return agy_post_key_clean(kc, flags, 0, YES);
 }
 
 - (BOOL)fgTypeNoLock:(NSString *)text {
