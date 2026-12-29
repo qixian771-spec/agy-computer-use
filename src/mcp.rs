@@ -1492,7 +1492,18 @@ async fn dispatch(
             return Ok(tool_result(blocks, !ok));
         }
         "computer_bind_window" => {
-            let target_win = args.str_or("target_window", "");
+            let target_win = args
+                .str_opt("target_window")
+                .or_else(|| args.str_opt("window_id"))
+                .or_else(|| args.str_opt("app_name"))
+                .or_else(|| args.str_opt("app"))
+                .or_else(|| args.str_opt("target"))
+                .unwrap_or_default();
+            if target_win.trim().is_empty() {
+                return Ok(tool_error(
+                    "Missing required parameter: target_window (pass window_id, app/title substring, or 'desktop' to unbind)",
+                ));
+            }
             let mode = args.str_or("execution_mode", "silent_window");
             if matches!(
                 target_win.to_ascii_lowercase().as_str(),

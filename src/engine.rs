@@ -2379,6 +2379,12 @@ impl DesktopEngine {
                     return Err(anyhow!("未找到语义目标 '{sem_t}': {err_msg}"));
                 }
             }
+        } else if let Some(sem_t) = target.map(str::trim).filter(|s| !s.is_empty()) {
+            if x.is_none() || y.is_none() {
+                return Err(anyhow!(
+                    "当前未绑定目标窗口，无法按语义目标 '{sem_t}' 点击；请先调用 computer_bind_window 或传入 window_id"
+                ));
+            }
         }
 
         // 2. Fallback element_index -> cached coords
@@ -2429,6 +2435,13 @@ impl DesktopEngine {
                 })
                 .await??
             };
+            if res.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                let err_msg = res
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("target window could not be activated");
+                return Err(anyhow!("点击窗口 {} 失败: {err_msg}", win.window_id));
+            }
             inner.virtual_cursor_norm = (nx, ny);
             inner.last_marker = Some((nx, ny, format!("{btn}x{num_clicks}"), now_unix_secs()));
             let elapsed = round1(t0.elapsed().as_secs_f64() * 1000.0);
@@ -2624,6 +2637,12 @@ impl DesktopEngine {
                     return Err(anyhow!("未找到输入控件 '{sem_t}': {err_msg}"));
                 }
             }
+        } else if let Some(sem_t) = target.map(str::trim).filter(|s| !s.is_empty()) {
+            if x.is_none() || y.is_none() {
+                return Err(anyhow!(
+                    "当前未绑定目标窗口，无法按语义目标 '{sem_t}' 输入；请先调用 computer_bind_window 或传入 window_id"
+                ));
+            }
         }
 
         if let Some(idx) = element_index {
@@ -2669,6 +2688,13 @@ impl DesktopEngine {
                 })
                 .await??
             };
+            if res.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                let err_msg = res
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("target window could not be activated");
+                return Err(anyhow!("向窗口 {} 输入失败: {err_msg}", win.window_id));
+            }
             let elapsed = round1(t0.elapsed().as_secs_f64() * 1000.0);
             let short_txt = truncate_ellipsis(text, 14);
             let app_lbl = if !win.app.is_empty() {
@@ -2797,6 +2823,16 @@ impl DesktopEngine {
             )
             .await;
             let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+            if !ok {
+                let err_msg = res
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("target window could not be activated");
+                return Err(anyhow!(
+                    "向窗口 {} 发送按键 {keys} 失败: {err_msg}",
+                    win.window_id
+                ));
+            }
             let out_keys = res.get("keys").and_then(|v| v.as_str()).unwrap_or(keys);
             return Ok(json!({
                 "ok": ok,
